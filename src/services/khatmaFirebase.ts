@@ -1,0 +1,496 @@
+import { User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db } from '../firebase';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export interface CloudGroupItem {
+  id: string;
+  name: string;
+  founderId: string;
+  founderName: string;
+  frequency: 'daily' | 'weekly' | 'monthly' | 'custom';
+  privacy: 'private' | 'public';
+  memberIds: string[];
+  memberNames: string[];
+  completedParts: number;
+  totalParts: number;
+}
+
+export interface CloudJuzAssignment {
+  juz: number;
+  assignee: string;
+  assigneeUid: string;
+  completed: boolean;
+}
+
+export interface CloudGroupNotification {
+  id: string;
+  groupId: string;
+  groupName: string;
+  founderId: string;
+  senderId: string;
+  title: string;
+  body: string;
+  audienceLabel: string;
+  targetJuz: number;
+  read: boolean;
+  timeLabel: string;
+}
+
+export interface CloudUserPrivateSettings {
+  lastSurah: number;
+  lastAyah: number;
+  lastPage: number;
+  pagesRead: number;
+  bookmarks: number[];
+  notificationsEnabled: boolean;
+}
+
+function clampStr(val: string, maxLen: number, fallback = ''): string {
+  const trimmed = val.trim();
+  return (trimmed || fallback).slice(0, maxLen);
+}
+
+function padJuzId(juz: number): string {
+  return `juz_${String(juz).padStart(2, '0')}`;
+}
+
+export async function ensureUserDocs(user: User): Promise<void> {
+  const uid = user.uid;
+  const displayName = clampStr(user.displayName || 'مستخدم ختمة', 80, 'مستخدم ختمة');
+  const userPath = `users/${uid}`;
+  const settingsPath = `users/${uid}/private/settings`;
+
+  try {
+    const userRef = doc(db, 'users', uid);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        displayName,
+        ...(user.photoURL ? { photoURL: clampStr(user.photoURL, 512) } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(userRef, {
+        displayName,
+        ...(user.photoURL ? { photoURL: clampStr(user.photoURL, 512) } : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+
+  try {
+    const settingsRef = doc(db, 'users', uid, 'private', 'settings');
+    const settingsSnap = await getDoc(settingsRef);
+    if (!settingsSnap.exists()) {
+      await setDoc(settingsRef, {
+        uid,
+        ...(user.email ? { email: clampStr(user.email, 200) } : {}),
+        lastSurah: 1,
+        lastAyah: 1,
+        lastPage: 1,
+        pagesRead: 0,
+        bookmarks: [1],
+        notificationsEnabled: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, settingsPath);
+  }
+}
+
+export function subscribeUserPrivateSettings(
+  uid: string,
+  onData: (settings: CloudUserPrivateSettings) => void
+): () => void {
+  const path = `users/${uid}/private/settings`;
+  const ref = doc(db, 'users', uid, 'private', 'settings');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      onData({
+        lastSurah: typeof d.lastSurah === 'number' ? d.lastSurah : 1,
+        lastAyah: typeof d.lastAyah === 'number' ? d.lastAyah : 1,
+        lastPage: typeof d.lastPage === 'number' ? d.lastPage : 1,
+        pagesRead: typeof d.pagesRead === 'number' ? d.pagesRead : 0,
+        bookmarks: Array.isArray(d.bookmarks)
+          ? d.bookmarks.filter((n): n is number => typeof n === 'number').slice(0, 100)
+          : [],
+        notificationsEnabled:
+          typeof d.notificationsEnabled === 'boolean' ? d.notificationsEnabled : true,
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function saveUserPrivateSettings(
+  uid: string,
+  partial: Partial<CloudUserPrivateSettings>
+): Promise<void> {
+  const path = `users/${uid}/private/settings`;
+  const ref = doc(db, 'users', uid, 'private', 'settings');
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof partial.lastSurah === 'number') {
+    payload.lastSurah = Math.max(1, Math.min(114, Math.round(partial.lastSurah)));
+  }
+  if (typeof partial.lastAyah === 'number') {
+    payload.lastAyah = Math.max(1, Math.min(286, Math.round(partial.lastAyah)));
+  }
+  if (typeof partial.lastPage === 'number') {
+    payload.lastPage = Math.max(1, Math.min(604, Math.round(partial.lastPage)));
+  }
+  if (typeof partial.pagesRead === 'number') {
+    payload.pagesRead = Math.max(0, Math.min(1000000, Math.round(partial.pagesRead)));
+  }
+  if (Array.isArray(partial.bookmarks)) {
+    payload.bookmarks = partial.bookmarks.slice(0, 100);
+  }
+  if (typeof partial.notificationsEnabled === 'boolean') {
+    payload.notificationsEnabled = partial.notificationsEnabled;
+  }
+
+  try {
+    await updateDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeUserGroups(
+  uid: string,
+  onData: (groups: CloudGroupItem[]) => void
+): () => void {
+  const path = 'groups';
+  const q = query(
+    collection(db, 'groups'),
+    where('memberIds', 'array-contains', uid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CloudGroupItem[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || ''),
+          founderId: String(data.founderId || ''),
+          founderName: String(data.founderName || ''),
+          frequency: (data.frequency as CloudGroupItem['frequency']) || 'weekly',
+          privacy: (data.privacy as CloudGroupItem['privacy']) || 'private',
+          memberIds: Array.isArray(data.memberIds) ? data.memberIds : [],
+          memberNames: Array.isArray(data.memberNames) ? data.memberNames : [],
+          completedParts: Number(data.completedParts || 0),
+          totalParts: Number(data.totalParts || 30),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeGroupAssignments(
+  groupId: string,
+  onData: (assignments: CloudJuzAssignment[]) => void
+): () => void {
+  const path = `groups/${groupId}/assignments`;
+  const q = query(collection(db, 'groups', groupId, 'assignments'), orderBy('juz', 'asc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: CloudJuzAssignment[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          juz: Number(data.juz || 1),
+          assignee: String(data.assignee || ''),
+          assigneeUid: String(data.assigneeUid || ''),
+          completed: Boolean(data.completed),
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeGroupNotifications(
+  groupId: string,
+  uid: string,
+  onData: (items: CloudGroupNotification[]) => void
+): () => void {
+  const path = `groups/${groupId}/notifications`;
+  const q = query(
+    collection(db, 'groups', groupId, 'notifications'),
+    where('visibleToUids', 'array-contains', uid)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: CloudGroupNotification[] = snap.docs.map((d) => {
+        const data = d.data();
+        const created = data.createdAt?.toDate ? data.createdAt.toDate() : null;
+        return {
+          id: d.id,
+          groupId: String(data.groupId || groupId),
+          groupName: String(data.groupName || ''),
+          founderId: String(data.founderId || ''),
+          senderId: String(data.senderId || ''),
+          title: String(data.title || ''),
+          body: String(data.body || ''),
+          audienceLabel: String(data.audienceLabel || ''),
+          targetJuz: Number(data.targetJuz || 0),
+          read: Boolean(data.read),
+          timeLabel: created
+            ? created.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+            : 'الآن',
+        };
+      });
+      onData(items);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createGroupInFirestore(params: {
+  user: User;
+  name: string;
+  frequency: 'daily' | 'weekly' | 'monthly' | 'custom';
+  privacy: 'private' | 'public';
+  assignments: { juz: number; assignee: string; completed: boolean }[];
+}): Promise<string> {
+  const { user, name, frequency, privacy, assignments } = params;
+  const groupId = `grp_${Date.now()}`;
+  const founderName = clampStr(user.displayName || 'محمد كرم', 80, 'مؤسس المجموعة');
+  const uniqueNames = Array.from(new Set(assignments.map((a) => clampStr(a.assignee, 80, 'قارئ')))).slice(0, 30);
+  if (uniqueNames.length === 0) uniqueNames.push(founderName);
+
+  const path = `groups/${groupId}`;
+  try {
+    const batch = writeBatch(db);
+    const groupRef = doc(db, 'groups', groupId);
+    batch.set(groupRef, {
+      name: clampStr(name, 100, 'ختمة جماعية'),
+      founderId: user.uid,
+      founderName,
+      frequency,
+      privacy,
+      memberIds: [user.uid],
+      memberNames: uniqueNames,
+      completedParts: 0,
+      totalParts: 30,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const memberRef = doc(db, 'groups', groupId, 'members', user.uid);
+    batch.set(memberRef, {
+      userId: user.uid,
+      founderId: user.uid,
+      displayName: founderName,
+      role: 'founder',
+      joinedAt: serverTimestamp(),
+    });
+
+    for (const part of assignments.slice(0, 30)) {
+      const assignRef = doc(db, 'groups', groupId, 'assignments', padJuzId(part.juz));
+      batch.set(assignRef, {
+        groupId,
+        founderId: user.uid,
+        groupPrivacy: privacy,
+        juz: part.juz,
+        assignee: clampStr(part.assignee, 80, founderName),
+        assigneeUid: '',
+        completed: Boolean(part.completed),
+        updatedByUid: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+    return groupId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function toggleJuzInFirestore(params: {
+  user: User;
+  group: CloudGroupItem;
+  juzNumber: number;
+  assigneeName: string;
+  nextCompleted: boolean;
+  nextDoneCount: number;
+}): Promise<void> {
+  const { user, group, juzNumber, assigneeName, nextCompleted, nextDoneCount } = params;
+  const assignId = padJuzId(juzNumber);
+  const path = `groups/${group.id}/assignments/${assignId}`;
+
+  try {
+    const batch = writeBatch(db);
+    const assignRef = doc(db, 'groups', group.id, 'assignments', assignId);
+    batch.update(assignRef, {
+      completed: nextCompleted,
+      updatedByUid: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+
+    const groupRef = doc(db, 'groups', group.id);
+    batch.update(groupRef, {
+      completedParts: Math.max(0, Math.min(30, nextDoneCount)),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (nextCompleted) {
+      const notifId = `notif_${Date.now()}_${juzNumber}`;
+      const notifRef = doc(db, 'groups', group.id, 'notifications', notifId);
+      const visible = Array.from(new Set([group.founderId, user.uid, ...group.memberIds])).slice(0, 30);
+      batch.set(notifRef, {
+        groupId: group.id,
+        groupName: clampStr(group.name, 100),
+        founderId: group.founderId,
+        senderId: user.uid,
+        title: clampStr(`أتم ${assigneeName} الجزء ${juzNumber} ✅`, 120),
+        body: clampStr(
+          `تم تسجيل «تم القراءة» للجزء ${juzNumber} (${nextDoneCount} / 30 مكتملاً).`,
+          400
+        ),
+        audienceLabel: clampStr(`إشعار تلقائي لمؤسس المجموعة: ${group.founderName}`, 120),
+        targetJuz: juzNumber,
+        read: false,
+        visibleToUids: visible,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function sendGroupNotificationInFirestore(params: {
+  user: User;
+  group: CloudGroupItem;
+  title: string;
+  body: string;
+  audienceLabel: string;
+  targetJuz?: number;
+}): Promise<void> {
+  const { user, group, title, body, audienceLabel, targetJuz = 0 } = params;
+  const notifId = `notif_${Date.now()}`;
+  const path = `groups/${group.id}/notifications/${notifId}`;
+  const visible = Array.from(new Set([group.founderId, user.uid, ...group.memberIds])).slice(0, 30);
+
+  try {
+    await setDoc(doc(db, 'groups', group.id, 'notifications', notifId), {
+      groupId: group.id,
+      groupName: clampStr(group.name, 100),
+      founderId: group.founderId,
+      senderId: user.uid,
+      title: clampStr(title, 120),
+      body: clampStr(body, 400),
+      audienceLabel: clampStr(audienceLabel, 120),
+      targetJuz: Math.max(0, Math.min(30, targetJuz)),
+      read: false,
+      visibleToUids: visible,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function markNotificationReadInFirestore(
+  groupId: string,
+  notifId: string
+): Promise<void> {
+  const path = `groups/${groupId}/notifications/${notifId}`;
+  try {
+    await updateDoc(doc(db, 'groups', groupId, 'notifications', notifId), {
+      read: true,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

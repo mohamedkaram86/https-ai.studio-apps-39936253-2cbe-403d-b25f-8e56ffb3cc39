@@ -1,0 +1,527 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Entity Validation Blueprints
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateState(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'lastSurah',
+          'lastAyah',
+          'lastPage',
+          'pagesRead',
+          'bookmarks',
+          'notificationsEnabled',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'lastSurah',
+          'lastAyah',
+          'lastPage',
+          'pagesRead',
+          'bookmarks',
+          'preferredReciterId',
+          'preferredCityId',
+          'preferredMuezzinId',
+          'notificationsEnabled',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && data.lastSurah is int
+        && data.lastSurah >= 1
+        && data.lastSurah <= 114
+        && data.lastAyah is int
+        && data.lastAyah >= 1
+        && data.lastAyah <= 286
+        && data.lastPage is int
+        && data.lastPage >= 1
+        && data.lastPage <= 604
+        && data.pagesRead is int
+        && data.pagesRead >= 0
+        && data.pagesRead <= 1000000
+        && data.bookmarks is list
+        && data.bookmarks.size() <= 100
+        && (data.bookmarks.size() == 0 || data.bookmarks[0] is int)
+        && (!('preferredReciterId' in data) || (data.preferredReciterId is string && data.preferredReciterId.size() <= 64))
+        && (!('preferredCityId' in data) || (data.preferredCityId is string && data.preferredCityId.size() <= 64))
+        && (!('preferredMuezzinId' in data) || (data.preferredMuezzinId is string && data.preferredMuezzinId.size() <= 64))
+        && data.notificationsEnabled is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidKhatmaGroup(data) {
+      return data.keys().hasAll([
+          'name',
+          'founderId',
+          'founderName',
+          'frequency',
+          'privacy',
+          'memberIds',
+          'memberNames',
+          'completedParts',
+          'totalParts',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name',
+          'founderId',
+          'founderName',
+          'frequency',
+          'privacy',
+          'memberIds',
+          'memberNames',
+          'completedParts',
+          'totalParts',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && isValidId(data.founderId)
+        && data.founderName is string
+        && data.founderName.size() >= 1
+        && data.founderName.size() <= 80
+        && data.frequency in ['daily', 'weekly', 'monthly', 'custom']
+        && data.privacy in ['private', 'public']
+        && data.memberIds is list
+        && data.memberIds.size() >= 1
+        && data.memberIds.size() <= 30
+        && data.memberIds[0] is string
+        && data.memberNames is list
+        && data.memberNames.size() >= 1
+        && data.memberNames.size() <= 30
+        && data.memberNames[0] is string
+        && data.completedParts is int
+        && data.completedParts >= 0
+        && data.completedParts <= 30
+        && data.totalParts is int
+        && data.totalParts == 30
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data, memberUid) {
+      return data.keys().hasAll(['userId', 'founderId', 'displayName', 'role', 'joinedAt'])
+        && data.keys().hasOnly(['userId', 'founderId', 'displayName', 'role', 'joinedAt'])
+        && isValidId(data.userId)
+        && data.userId == memberUid
+        && isValidId(data.founderId)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.role in ['founder', 'member']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidJuzAssignment(data, groupId) {
+      return data.keys().hasAll([
+          'groupId',
+          'founderId',
+          'groupPrivacy',
+          'juz',
+          'assignee',
+          'assigneeUid',
+          'completed',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'groupId',
+          'founderId',
+          'groupPrivacy',
+          'juz',
+          'assignee',
+          'assigneeUid',
+          'completed',
+          'updatedByUid',
+          'updatedAt'
+        ])
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && isValidId(data.founderId)
+        && data.groupPrivacy in ['private', 'public']
+        && data.juz is int
+        && data.juz >= 1
+        && data.juz <= 30
+        && data.assignee is string
+        && data.assignee.size() >= 1
+        && data.assignee.size() <= 80
+        && data.assigneeUid is string
+        && data.assigneeUid.size() <= 128
+        && data.completed is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupNotification(data, groupId) {
+      return data.keys().hasAll([
+          'groupId',
+          'groupName',
+          'founderId',
+          'senderId',
+          'title',
+          'body',
+          'audienceLabel',
+          'targetJuz',
+          'read',
+          'visibleToUids',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'groupId',
+          'groupName',
+          'founderId',
+          'senderId',
+          'title',
+          'body',
+          'audienceLabel',
+          'targetJuz',
+          'read',
+          'visibleToUids',
+          'createdAt'
+        ])
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && data.groupName is string
+        && data.groupName.size() >= 1
+        && data.groupName.size() <= 100
+        && isValidId(data.founderId)
+        && isValidId(data.senderId)
+        && data.senderId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.body is string
+        && data.body.size() >= 1
+        && data.body.size() <= 400
+        && data.audienceLabel is string
+        && data.audienceLabel.size() >= 1
+        && data.audienceLabel.size() <= 120
+        && data.targetJuz is int
+        && data.targetJuz >= 0
+        && data.targetJuz <= 30
+        && data.read is bool
+        && data.visibleToUids is list
+        && data.visibleToUids.size() >= 1
+        && data.visibleToUids.size() <= 30
+        && data.visibleToUids[0] is string
+        && data.createdAt is timestamp;
+    }
+
+    function groupDoc(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId));
+    }
+
+    function isGroupFounder(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/groups/$(groupId))
+        && groupDoc(groupId).data.founderId == request.auth.uid;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/groups/$(groupId))
+        && (
+          groupDoc(groupId).data.founderId == request.auth.uid
+          || exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+        );
+    }
+
+    // Connectivity check endpoint
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Public User Profiles
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      allow delete: if false;
+
+      // Strictly Isolated Private User State & PII
+      match /private/settings {
+        allow get: if isOwner(userId) && isValidId(userId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPrivateState(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPrivateState(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'lastSurah',
+            'lastAyah',
+            'lastPage',
+            'pagesRead',
+            'bookmarks',
+            'preferredReciterId',
+            'preferredCityId',
+            'preferredMuezzinId',
+            'notificationsEnabled',
+            'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+    }
+
+    // Khatma Groups
+    match /groups/{groupId} {
+      allow get: if isSignedIn()
+        && isValidId(groupId)
+        && (
+          existing().privacy == 'public'
+          || existing().founderId == request.auth.uid
+          || request.auth.uid in existing().memberIds
+        );
+
+      allow list: if isSignedIn()
+        && (
+          resource.data.privacy == 'public'
+          || resource.data.founderId == request.auth.uid
+          || request.auth.uid in resource.data.memberIds
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidKhatmaGroup(incoming())
+        && incoming().founderId == request.auth.uid
+        && incoming().memberIds[0] == request.auth.uid
+        && incoming().completedParts == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(groupId)
+        && isValidKhatmaGroup(incoming())
+        && incoming().founderId == existing().founderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().totalParts == existing().totalParts
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Founder updates progress, members, or settings
+          (
+            existing().founderId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'frequency',
+              'privacy',
+              'memberIds',
+              'memberNames',
+              'completedParts',
+              'updatedAt'
+            ])
+          )
+          // Action: Member updates completedParts or joins public group without removing existing members
+          || (
+            (request.auth.uid in existing().memberIds || existing().privacy == 'public')
+            && incoming().memberIds.hasAll(existing().memberIds)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberIds',
+              'memberNames',
+              'completedParts',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(groupId)
+        && existing().founderId == request.auth.uid;
+
+      // Group Members Subcollection
+      match /members/{memberUid} {
+        allow get: if isValidId(groupId)
+          && isValidId(memberUid)
+          && (isGroupMember(groupId) || groupDoc(groupId).data.privacy == 'public');
+        allow list: if isSignedIn()
+          && (resource.data.userId == request.auth.uid || resource.data.founderId == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(memberUid)
+          && memberUid == request.auth.uid
+          && isValidGroupMember(incoming(), memberUid)
+          && incoming().joinedAt == request.time
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && incoming().founderId == groupDoc(groupId).data.founderId
+          && (
+            (groupDoc(groupId).data.founderId == request.auth.uid && incoming().role == 'founder')
+            || (groupDoc(groupId).data.privacy == 'public' && incoming().role == 'member')
+          );
+
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(memberUid)
+          && (memberUid == request.auth.uid || isGroupFounder(groupId));
+      }
+
+      // 30-Juz Assignments Subcollection
+      match /assignments/{assignmentId} {
+        allow get: if isValidId(groupId)
+          && isValidId(assignmentId)
+          && (isGroupMember(groupId) || groupDoc(groupId).data.privacy == 'public');
+        allow list: if isSignedIn()
+          && (
+            resource.data.founderId == request.auth.uid
+            || resource.data.assigneeUid == request.auth.uid
+            || resource.data.groupPrivacy == 'public'
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(assignmentId)
+          && isValidJuzAssignment(incoming(), groupId)
+          && incoming().updatedAt == request.time
+          && isGroupFounder(groupId)
+          && incoming().founderId == groupDoc(groupId).data.founderId
+          && incoming().groupPrivacy == groupDoc(groupId).data.privacy;
+
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(assignmentId)
+          && isValidJuzAssignment(incoming(), groupId)
+          && incoming().groupId == existing().groupId
+          && incoming().founderId == existing().founderId
+          && incoming().groupPrivacy == existing().groupPrivacy
+          && incoming().juz == existing().juz
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Founder reassigns or toggles any part
+            (
+              isGroupFounder(groupId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignee',
+                'assigneeUid',
+                'completed',
+                'updatedByUid',
+                'updatedAt'
+              ])
+            )
+            // Action: Member completes or claims their Juz assignment
+            || (
+              isGroupMember(groupId)
+              && (existing().assigneeUid == request.auth.uid || existing().assigneeUid == '')
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assigneeUid',
+                'completed',
+                'updatedByUid',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(assignmentId)
+          && isGroupFounder(groupId);
+      }
+
+      // Group Notifications Subcollection (Founder Alerts & Reminders)
+      match /notifications/{notifId} {
+        allow get: if isSignedIn()
+          && isValidId(groupId)
+          && isValidId(notifId)
+          && (request.auth.uid in existing().visibleToUids || existing().founderId == request.auth.uid);
+
+        allow list: if isSignedIn()
+          && (
+            resource.data.founderId == request.auth.uid
+            || resource.data.senderId == request.auth.uid
+            || request.auth.uid in resource.data.visibleToUids
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(notifId)
+          && isValidGroupNotification(incoming(), groupId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && incoming().founderId == groupDoc(groupId).data.founderId
+          && (isGroupFounder(groupId) || isGroupMember(groupId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(groupId)
+          && isValidId(notifId)
+          && isValidGroupNotification(incoming(), groupId)
+          && incoming().groupId == existing().groupId
+          && incoming().founderId == existing().founderId
+          && incoming().senderId == existing().senderId
+          && incoming().createdAt == existing().createdAt
+          && (request.auth.uid in existing().visibleToUids || existing().founderId == request.auth.uid)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+        allow delete: if false;
+      }
+    }
+  }
+}

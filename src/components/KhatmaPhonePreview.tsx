@@ -28,9 +28,11 @@ import {
   TrendingUp,
   User,
   Users,
+  Volume2,
   X,
 } from 'lucide-react';
 import { MushafPdfPage } from './MushafPdfPage';
+import { PWAInstallButton } from './PWAInstallButton';
 import { InteractiveMushafReader } from './InteractiveMushafReader';
 import {
   ShaarawyPlayerControl,
@@ -59,6 +61,18 @@ import {
   SAMPLE_WHATSAPP_KHATMA_TEXT,
   WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS,
 } from '../data/whatsappKhatma';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  createGroupInFirestore,
+  markNotificationReadInFirestore,
+  saveUserPrivateSettings,
+  sendGroupNotificationInFirestore,
+  subscribeGroupAssignments,
+  subscribeGroupNotifications,
+  subscribeUserGroups,
+  subscribeUserPrivateSettings,
+  toggleJuzInFirestore,
+} from '../services/khatmaFirebase';
 
 export type KhatmaTab = 'home' | 'quran' | 'groups' | 'progress' | 'profile';
 export type PreviewMode = 'enhanced' | 'original';
@@ -67,10 +81,13 @@ interface GroupItem {
   id: string;
   name: string;
   founderName: string;
+  founderId?: string;
   frequency: 'daily' | 'weekly' | 'monthly' | 'custom';
   privacy: 'private' | 'public';
   members: string[];
+  memberIds?: string[];
   assignments: { juz: number; assignee: string; completed: boolean }[];
+  isCloud?: boolean;
 }
 
 interface GroupNotification {
@@ -173,6 +190,10 @@ interface KhatmaPhonePreviewProps {
   onQuranAudioPlay: () => void;
   quranPauseSignal: number;
   prayerProps: PhonePrayerProps;
+  standalone?: boolean;
+  firebaseUser?: FirebaseUser | null;
+  onGoogleSignIn?: () => Promise<void>;
+  onFirebaseSignOut?: () => Promise<void>;
 }
 
 export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
@@ -187,8 +208,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   onQuranAudioPlay,
   quranPauseSignal,
   prayerProps,
+  standalone = false,
+  firebaseUser,
+  onGoogleSignIn,
+  onFirebaseSignOut,
 }) => {
-  const [signedIn, setSignedIn] = useState(true);
+  const [localSignedIn, setLocalSignedIn] = useState(true);
+  const signedIn = standalone && firebaseUser !== undefined ? Boolean(firebaseUser) : localSignedIn;
+  const [cloudGroups, setCloudGroups] = useState<GroupItem[]>([]);
+  const [cloudAssignments, setCloudAssignments] = useState<
+    Record<string, { juz: number; assignee: string; completed: boolean }[]>
+  >({});
+  const [cloudNotifications, setCloudNotifications] = useState<GroupNotification[]>([]);
   const [showPrayerSheet, setShowPrayerSheet] = useState(false);
   const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir' | 'pdf'>('electronic');
   const [quranPage, setQuranPage] = useState(1);
@@ -207,7 +238,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [bookmarks, setBookmarks] = useState<number[]>([1, 266]);
   const [pagesReadSession, setPagesReadSession] = useState(4);
   const [isExpandedReader, setIsExpandedReader] = useState(false);
-  const [groups, setGroups] = useState<GroupItem[]>(INITIAL_GROUPS);
+  const [localGroups, setLocalGroups] = useState<GroupItem[]>(INITIAL_GROUPS);
+  const groups = React.useMemo(() => {
+    const mergedCloud = cloudGroups.map((cg) => ({
+      ...cg,
+      assignments: cloudAssignments[cg.id] || cg.assignments,
+    }));
+    return [...mergedCloud, ...localGroups];
+  }, [cloudGroups, cloudAssignments, localGroups]);
   const [groupSubView, setGroupSubView] = useState<
     { type: 'list' } | { type: 'create' } | { type: 'detail'; groupId: string }
   >({ type: 'detail', groupId: 'grp_whatsapp_weekly' });
@@ -264,6 +302,85 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2800);
   };
+
+  // Subscribe to Firebase Firestore when authenticated
+  useEffect(() => {
+    if (!firebaseUser) {
+      setCloudGroups([]);
+      setCloudAssignments({});
+      setCloudNotifications([]);
+      return;
+    }
+
+    const unsubSettings = subscribeUserPrivateSettings(firebaseUser.uid, (s) => {
+      setBookmarks(s.bookmarks);
+      setPagesReadSession(s.pagesRead);
+      setNotifEnabled(s.notificationsEnabled);
+      if (s.lastPage > 0) setQuranPage(s.lastPage);
+    });
+
+    const unsubGroups = subscribeUserGroups(firebaseUser.uid, (list) => {
+      setCloudGroups(
+        list.map((g) => ({
+          id: g.id,
+          name: g.name,
+          founderName: g.founderName,
+          founderId: g.founderId,
+          frequency: g.frequency,
+          privacy: g.privacy,
+          members: g.memberNames,
+          memberIds: g.memberIds,
+          assignments: [],
+          isCloud: true,
+        }))
+      );
+    });
+
+    return () => {
+      unsubSettings();
+      unsubGroups();
+    };
+  }, [firebaseUser]);
+
+  // Subscribe to active cloud group assignments & notifications
+  const activeCloudGroupId =
+    groupSubView.type === 'detail' &&
+    cloudGroups.some((g) => g.id === groupSubView.groupId)
+      ? groupSubView.groupId
+      : null;
+
+  useEffect(() => {
+    if (!firebaseUser || !activeCloudGroupId) return;
+
+    const unsubAssign = subscribeGroupAssignments(activeCloudGroupId, (items) => {
+      setCloudAssignments((prev) => ({
+        ...prev,
+        [activeCloudGroupId]: items.map((i) => ({
+          juz: i.juz,
+          assignee: i.assignee,
+          completed: i.completed,
+        })),
+      }));
+    });
+
+    const unsubNotif = subscribeGroupNotifications(
+      activeCloudGroupId,
+      firebaseUser.uid,
+      (items) => {
+        setCloudNotifications(items);
+      }
+    );
+
+    return () => {
+      unsubAssign();
+      unsubNotif();
+    };
+  }, [firebaseUser, activeCloudGroupId]);
+
+  const allNotifications = React.useMemo(
+    () => [...cloudNotifications, ...notifications],
+    [cloudNotifications, notifications]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -393,16 +510,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }
     setBookmarks((prev) => {
       const exists = prev.includes(quranPage);
-      if (exists) {
-        notify(`تمت إزالة علامة صفحة ${quranPage}`);
-        return prev.filter((p) => p !== quranPage);
+      const next = exists
+        ? prev.filter((p) => p !== quranPage)
+        : [...prev, quranPage].sort((a, b) => a - b);
+      if (firebaseUser) {
+        saveUserPrivateSettings(firebaseUser.uid, { bookmarks: next }).catch(() => {});
       }
-      notify(`تم حفظ صفحة ${quranPage} في علاماتك`);
-      return [...prev, quranPage].sort((a, b) => a - b);
+      notify(exists ? `تمت إزالة علامة صفحة ${quranPage}` : `تم حفظ صفحة ${quranPage} في علاماتك`);
+      return next;
     });
   };
 
-  const handleCreateGroupSubmit = (e: React.FormEvent) => {
+  const handleCreateGroupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
@@ -416,7 +535,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }
 
     if (!signedIn) {
-      setFormError('يجب تسجيل الدخول من تبويب «حسابي» لإنشاء مجموعة جديدة.');
+      setFormError('يرجى تسجيل الدخول بحساب Google من تبويب «حسابي» لحفظ المجموعة في Firebase.');
       return;
     }
 
@@ -430,20 +549,36 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
         setFormError('لم يتم العثور على أسطر مرقّمة من 1 إلى 30 في الرسالة.');
         return;
       }
+      const groupName = newGroupName.trim() || parsed.title;
+      if (firebaseUser) {
+        const cloudId = await createGroupInFirestore({
+          user: firebaseUser,
+          name: groupName,
+          frequency: parsed.frequency,
+          privacy: newGroupPrivacy,
+          assignments: parsed.assignments,
+        });
+        setWhatsappInput('');
+        setNewGroupName('');
+        setDetailLayout('list');
+        setGroupSubView({ type: 'detail', groupId: cloudId });
+        notify(`تم حفظ المجموعة في Firebase واستيراد ${parsed.matchedCount} جزءاً`);
+        return;
+      }
       const newId = `grp_${Date.now()}`;
       const uniqueMembers = Array.from(
         new Set(parsed.assignments.map((a) => a.assignee))
       );
       const created: GroupItem = {
         id: newId,
-        name: newGroupName.trim() || parsed.title,
+        name: groupName,
         founderName: 'محمد كرم',
         frequency: parsed.frequency,
         privacy: newGroupPrivacy,
         members: uniqueMembers,
         assignments: parsed.assignments,
       };
-      setGroups((prev) => [created, ...prev]);
+      setLocalGroups((prev) => [created, ...prev]);
       setWhatsappInput('');
       setNewGroupName('');
       setDetailLayout('list');
@@ -457,29 +592,50 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       return;
     }
 
+    const founderDisplay = firebaseUser?.displayName || 'محمد كرم';
+    const members = [founderDisplay, 'عضو ٢', 'عضو ٣', 'عضو ٤', 'عضو ٥'];
+    const initialAssign = buildInitialAssignments(members, 0);
+
+    if (firebaseUser) {
+      const cloudId = await createGroupInFirestore({
+        user: firebaseUser,
+        name: newGroupName.trim(),
+        frequency: newGroupFreq,
+        privacy: newGroupPrivacy,
+        assignments: initialAssign,
+      });
+      setNewGroupName('');
+      setGroupSubView({ type: 'detail', groupId: cloudId });
+      notify(`تم إنشاء «${newGroupName.trim()}» وحفظها على Firebase`);
+      return;
+    }
+
     const newId = `grp_${Date.now()}`;
-    const members = ['أنت', 'عضو ٢', 'عضو ٣', 'عضو ٤', 'عضو ٥'];
     const created: GroupItem = {
       id: newId,
       name: newGroupName.trim(),
-      founderName: 'محمد كرم',
+      founderName: founderDisplay,
       frequency: newGroupFreq,
       privacy: newGroupPrivacy,
       members,
-      assignments: buildInitialAssignments(members, 0),
+      assignments: initialAssign,
     };
-    setGroups((prev) => [created, ...prev]);
+    setLocalGroups((prev) => [created, ...prev]);
     setNewGroupName('');
     setGroupSubView({ type: 'detail', groupId: newId });
     notify(`تم إنشاء «${created.name}» وتوزيع الأجزاء الثلاثين`);
   };
 
-  const handleToggleJuz = (groupId: string, juzNumber: number) => {
+  const handleToggleJuz = async (groupId: string, juzNumber: number) => {
     const targetGroup = groups.find((g) => g.id === groupId);
     const targetItem = targetGroup?.assignments.find((a) => a.juz === juzNumber);
     if (!targetGroup || !targetItem) return;
 
-    if (!isCurrentUserAssignee(targetItem.assignee) && groupId !== 'grp_whatsapp_weekly') {
+    if (
+      !targetGroup.isCloud &&
+      !isCurrentUserAssignee(targetItem.assignee) &&
+      groupId !== 'grp_whatsapp_weekly'
+    ) {
       notify(`الجزء ${juzNumber} مسند إلى ${targetItem.assignee} (تتحقق القواعد من userId)`);
       return;
     }
@@ -490,7 +646,35 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     );
     const nextDoneCount = nextAssignments.filter((a) => a.completed).length;
 
-    setGroups((prev) =>
+    if (targetGroup.isCloud && firebaseUser) {
+      await toggleJuzInFirestore({
+        user: firebaseUser,
+        group: {
+          id: targetGroup.id,
+          name: targetGroup.name,
+          founderId: targetGroup.founderId || firebaseUser.uid,
+          founderName: targetGroup.founderName,
+          frequency: targetGroup.frequency,
+          privacy: targetGroup.privacy,
+          memberIds: targetGroup.memberIds || [firebaseUser.uid],
+          memberNames: targetGroup.members,
+          completedParts: nextDoneCount,
+          totalParts: 30,
+        },
+        juzNumber,
+        assigneeName: targetItem.assignee,
+        nextCompleted: becomingCompleted,
+        nextDoneCount,
+      });
+      notify(
+        becomingCompleted
+          ? `تم تسجيل الجزء ${juzNumber} في Firebase وإشعار المؤسس (${targetGroup.founderName})`
+          : `تم تحديث حالة الجزء ${juzNumber}`
+      );
+      return;
+    }
+
+    setLocalGroups((prev) =>
       prev.map((g) => (g.id === groupId ? { ...g, assignments: nextAssignments } : g))
     );
 
@@ -566,50 +750,116 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const jumpToPage = (nextPage: number, countSession = true) => {
     const clamped = Math.max(1, Math.min(maxPages, nextPage));
     setQuranPage(clamped);
+    let nextRead = pagesReadSession;
     if (countSession) {
-      setPagesReadSession((s) => s + 1);
+      nextRead = pagesReadSession + 1;
+      setPagesReadSession(nextRead);
+    }
+    if (firebaseUser) {
+      saveUserPrivateSettings(firebaseUser.uid, {
+        lastPage: clamped,
+        ...(countSession ? { pagesRead: nextRead } : {}),
+      }).catch(() => {});
     }
   };
 
   return (
-    <div className="flex flex-col items-center">
-      {/* Mode switcher */}
-      <div className="w-full max-w-[380px] mb-3 flex items-center justify-between gap-2 bg-white border border-[#E5E2D8] rounded-xl p-1">
-        <button
-          type="button"
-          onClick={() => onPreviewModeChange('enhanced')}
-          className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-            previewMode === 'enhanced'
-              ? 'bg-[#123D30] text-white'
-              : 'text-[#4B5852] hover:text-[#17201C]'
-          }`}
-        >
-          المعاينة التفاعلية (المُحسّنة)
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            onPreviewModeChange('original');
-            setGroupSubView({ type: 'list' });
-          }}
-          className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-            previewMode === 'original'
-              ? 'bg-[#123D30] text-white'
-              : 'text-[#4B5852] hover:text-[#17201C]'
-          }`}
-        >
-          الوضع الأصلي (الكود المرفق)
-        </button>
-      </div>
-
-      {/* Mobile Viewport Frame */}
-      <div className="relative w-full max-w-[380px] h-[720px] bg-[#F8F7F1] rounded-[36px] border-[8px] border-[#1B2622] shadow-xl overflow-hidden flex flex-col">
-        {/* Top App Status Strip (minimal mobile clock/brand feel) */}
-        <div className="bg-[#123D30] text-white px-5 pt-2.5 pb-1 flex items-center justify-between text-[11px] opacity-90 shrink-0">
-          <span className="tabular-nums font-mono">02:10</span>
-          <span className="font-semibold tracking-wide">ختمة | KHATMA</span>
-          <span className="tabular-nums text-[10px]">RTL · AR</span>
+    <div
+      className={
+        standalone
+          ? 'min-h-[100dvh] h-[100dvh] w-full bg-[#EFECE3] flex justify-center'
+          : 'flex flex-col items-center'
+      }
+    >
+      {/* Mode switcher (review preview only) */}
+      {!standalone && (
+        <div className="w-full max-w-[380px] mb-3 flex items-center justify-between gap-2 bg-white border border-[#E5E2D8] rounded-xl p-1">
+          <button
+            type="button"
+            onClick={() => onPreviewModeChange('enhanced')}
+            className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              previewMode === 'enhanced'
+                ? 'bg-[#123D30] text-white'
+                : 'text-[#4B5852] hover:text-[#17201C]'
+            }`}
+          >
+            المعاينة التفاعلية (المُحسّنة)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onPreviewModeChange('original');
+              setGroupSubView({ type: 'list' });
+            }}
+            className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              previewMode === 'original'
+                ? 'bg-[#123D30] text-white'
+                : 'text-[#4B5852] hover:text-[#17201C]'
+            }`}
+          >
+            الوضع الأصلي (الكود المرفق)
+          </button>
         </div>
+      )}
+
+      {/* App Shell Container */}
+      <div
+        className={
+          standalone
+            ? 'relative w-full sm:max-w-[560px] h-[100dvh] bg-[#F8F7F1] sm:border-x sm:border-[#DCD7C9] sm:shadow-sm overflow-hidden flex flex-col'
+            : 'relative w-full max-w-[380px] h-[720px] bg-[#F8F7F1] rounded-[36px] border-[8px] border-[#1B2622] shadow-xl overflow-hidden flex flex-col'
+        }
+      >
+        {/* Top App Bar */}
+        {standalone ? (
+          <header className="bg-[#123D30] text-white px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-[#D9B96E]/20 border border-[#D9B96E]/50 flex items-center justify-center text-[#D9B96E] shrink-0">
+                <BookOpen className="w-4 h-4" />
+              </div>
+              <span className="font-bold text-sm tracking-wide truncate">ختمة | KHATMA</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowPrayerSheet(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Clock className="w-3.5 h-3.5 text-[#D9B96E]" />
+                <span className="tabular-nums">
+                  {prayerProps.nextPrayer
+                    ? `${prayerProps.nextPrayer.nextLabel} ${prayerProps.nextPrayer.nextTimeFormatted}`
+                    : 'الصلاة'}
+                </span>
+              </button>
+              <PWAInstallButton />
+            </div>
+          </header>
+        ) : (
+          <div className="bg-[#123D30] text-white px-5 pt-2.5 pb-1 flex items-center justify-between text-[11px] opacity-90 shrink-0">
+            <span className="tabular-nums font-mono">02:10</span>
+            <span className="font-semibold tracking-wide">ختمة | KHATMA</span>
+            <span className="tabular-nums text-[10px]">RTL · AR</span>
+          </div>
+        )}
+
+        {/* Active Adhan Alert Banner across all tabs */}
+        {prayerProps.adhanControl.activeAdhanBanner && (
+          <div className="bg-[#D9B96E] text-[#123D30] px-3.5 py-2 flex items-center justify-between gap-2 text-xs font-bold shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Volume2 className="w-4 h-4 shrink-0 animate-pulse" />
+              <span className="truncate">{prayerProps.adhanControl.activeAdhanBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={prayerProps.adhanControl.onDismissBanner}
+              className="px-2.5 py-1 rounded-lg bg-[#123D30] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+            >
+              إيقاف
+            </button>
+          </div>
+        )}
 
         {/* Screen Content */}
         <div className="flex-1 overflow-y-auto thin-scroll relative">
@@ -624,7 +874,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 <div className="flex-1 min-w-0">
                   <p className="text-xs text-black/55">السلام عليكم</p>
                   <h3 className="text-base font-bold text-[#17201C] truncate">
-                    {!isOriginal && signedIn ? 'مرحباً بك، محمد' : 'مرحباً بك في ختمة'}
+                    {!isOriginal && signedIn
+                      ? `مرحباً بك، ${firebaseUser?.displayName || 'محمد'}`
+                      : 'مرحباً بك في ختمة'}
                   </h3>
                 </div>
                 <button
@@ -640,9 +892,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   aria-label="التنبيهات"
                 >
                   <Bell className="w-5 h-5" />
-                  {!isOriginal && notifications.some((n) => !n.read) && (
+                  {!isOriginal && allNotifications.some((n) => !n.read) && (
                     <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                      {notifications.filter((n) => !n.read).length}
+                      {allNotifications.filter((n) => !n.read).length}
                     </span>
                   )}
                 </button>
@@ -1240,6 +1492,21 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     </>
                   )}
 
+                  {!signedIn && standalone && onGoogleSignIn && (
+                    <div className="bg-[#FAF6EC] border border-[#D9B96E] rounded-xl p-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#123D30]">
+                        سجّل بحساب Google لحفظ مجموعاتك على Firebase
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onGoogleSignIn().catch(() => {})}
+                        className="px-3 py-1.5 rounded-lg bg-[#123D30] text-white text-xs font-bold shrink-0 cursor-pointer"
+                      >
+                        تسجيل الدخول
+                      </button>
+                    </div>
+                  )}
+
                   {formError && (
                     <p className="text-xs text-[#DC2626] font-medium bg-[#FEE2E2] rounded-xl px-3 py-2">
                       {formError}
@@ -1261,9 +1528,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               {groupSubView.type === 'detail' && activeGroup && (() => {
                 const doneCount = activeGroup.assignments.filter((a) => a.completed).length;
                 const pendingAssignments = activeGroup.assignments.filter((a) => !a.completed);
-                const groupAlerts = notifications.filter((n) => n.groupId === activeGroup.id);
+                const groupAlerts = allNotifications.filter((n) => n.groupId === activeGroup.id);
 
-                const handleDispatchNotification = (
+                const handleDispatchNotification = async (
                   mode: 'pending' | 'all' | 'single',
                   message: string,
                   singleItem?: { juz: number; assignee: string }
@@ -1277,16 +1544,43 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       ? `المتبقون (${pendingAssignments.length} قراء)`
                       : `كل الأعضاء (${activeGroup.assignments.length})`;
 
+                  const title =
+                    mode === 'single' && singleItem
+                      ? `تذكير بقراءة الجزء ${singleItem.juz}`
+                      : mode === 'pending'
+                      ? 'تذكير للمتبقين في الختمة'
+                      : 'تنبيه لجميع أعضاء المجموعة';
+
+                  if (activeGroup.isCloud && firebaseUser) {
+                    await sendGroupNotificationInFirestore({
+                      user: firebaseUser,
+                      group: {
+                        id: activeGroup.id,
+                        name: activeGroup.name,
+                        founderId: activeGroup.founderId || firebaseUser.uid,
+                        founderName: activeGroup.founderName,
+                        frequency: activeGroup.frequency,
+                        privacy: activeGroup.privacy,
+                        memberIds: activeGroup.memberIds || [firebaseUser.uid],
+                        memberNames: activeGroup.members,
+                        completedParts: doneCount,
+                        totalParts: 30,
+                      },
+                      title,
+                      body: trimmed,
+                      audienceLabel,
+                      targetJuz: singleItem?.juz || 0,
+                    });
+                    setShowSendNotifSheet(false);
+                    notify(`تم حفظ وإرسال الإشعار عبر Firebase إلى ${audienceLabel}`);
+                    return;
+                  }
+
                   const newNotif: GroupNotification = {
                     id: `n_${Date.now()}`,
                     groupId: activeGroup.id,
                     groupName: activeGroup.name,
-                    title:
-                      mode === 'single' && singleItem
-                        ? `تذكير بقراءة الجزء ${singleItem.juz}`
-                        : mode === 'pending'
-                        ? 'تذكير للمتبقين في الختمة'
-                        : 'تنبيه لجميع أعضاء المجموعة',
+                    title,
                     body: trimmed,
                     audienceLabel,
                     timeLabel: 'الآن',
@@ -1738,15 +2032,28 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               </div>
               <div className="p-4 space-y-4">
                 <div className="flex flex-col items-center py-2">
-                  <div className="w-16 h-16 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center">
-                    <User className="w-8 h-8" />
+                  <div className="w-16 h-16 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center overflow-hidden">
+                    {firebaseUser?.photoURL ? (
+                      <img
+                        src={firebaseUser.photoURL}
+                        alt={firebaseUser.displayName || 'User'}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <User className="w-8 h-8" />
+                    )}
                   </div>
                   <p className="font-bold text-base mt-2.5 text-[#17201C]">
-                    {!isOriginal && signedIn ? 'محمد كرم' : 'زائر ختمة'}
+                    {!isOriginal && signedIn
+                      ? firebaseUser?.displayName || 'محمد كرم'
+                      : 'زائر ختمة'}
                   </p>
                   {!isOriginal && (
                     <p className="text-xs text-black/55 mt-0.5">
-                      {signedIn ? 'حساب موثق · Firebase Auth' : 'وضع الزائر (سجّل للمزامنة)'}
+                      {signedIn
+                        ? firebaseUser?.email || 'حساب موثق · Firebase Auth'
+                        : 'وضع الزائر (سجّل بحساب Google للمزامنة على Firebase)'}
                     </p>
                   )}
                 </div>
@@ -1754,12 +2061,26 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 <div className="bg-white rounded-[18px] border border-[#EAE7DE] divide-y divide-[#EAE7DE]">
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (isOriginal) {
                         notify('في الكود الأصلي: عناصر الحساب غير مربوطة.');
                         return;
                       }
-                      setSignedIn((s) => !s);
+                      if (standalone && onGoogleSignIn && onFirebaseSignOut) {
+                        try {
+                          if (signedIn) {
+                            await onFirebaseSignOut();
+                            notify('تم تسجيل الخروج من Firebase');
+                          } else {
+                            await onGoogleSignIn();
+                            notify('تم تسجيل الدخول عبر Google ومزامنة حسابك على Firebase');
+                          }
+                        } catch {
+                          notify('تم إلغاء تسجيل الدخول أو تعذر الاتصال بـ Firebase.');
+                        }
+                        return;
+                      }
+                      setLocalSignedIn((s) => !s);
                       notify(signedIn ? 'تم تسجيل الخروج' : 'تم تسجيل الدخول بنجاح');
                     }}
                     className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
@@ -1773,8 +2094,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       {isOriginal
                         ? 'البيانات الشخصية'
                         : signedIn
-                        ? 'تسجيل الخروج (تبديل حالة المصادقة)'
-                        : 'تسجيل الدخول عبر Firebase'}
+                        ? 'تسجيل الخروج من Firebase'
+                        : 'تسجيل الدخول بحساب Google (Firebase)'}
                     </span>
                     <ChevronLeft className="w-4 h-4 text-black/40" />
                   </button>
@@ -1786,7 +2107,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         notify('في الكود الأصلي: عنصر التنبيهات غير مربوط.');
                         return;
                       }
-                      setNotifEnabled((n) => !n);
+                      const next = !notifEnabled;
+                      setNotifEnabled(next);
+                      if (firebaseUser) {
+                        saveUserPrivateSettings(firebaseUser.uid, {
+                          notificationsEnabled: next,
+                        }).catch(() => {});
+                      }
                     }}
                     className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
                   >
@@ -1898,7 +2225,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   </div>
                 </div>
                 <div className="space-y-2 max-h-60 overflow-y-auto thin-scroll">
-                  {notifications.map((n) => (
+                  {allNotifications.map((n) => (
                     <button
                       key={n.id}
                       type="button"
@@ -1906,6 +2233,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         setNotifications((prev) =>
                           prev.map((x) => (x.id === n.id ? { ...x, read: true } : x))
                         );
+                        if (firebaseUser && cloudGroups.some((g) => g.id === n.groupId)) {
+                          markNotificationReadInFirestore(n.groupId, n.id).catch(() => {});
+                        }
                         setShowNotifInbox(false);
                         setGroupSubView({ type: 'detail', groupId: n.groupId });
                         onTabChange('groups');

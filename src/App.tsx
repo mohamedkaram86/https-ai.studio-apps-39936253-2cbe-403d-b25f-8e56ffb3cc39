@@ -1,22 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   KhatmaPhonePreview,
   KhatmaTab,
   PreviewMode,
 } from './components/KhatmaPhonePreview';
-import {
-  ShaarawyPlayerControl,
-  TafsirAndShaarawyView,
-} from './components/TafsirAndShaarawyView';
-import {
-  AdhanPlayerControl,
-  PrayerAdhanPanel,
-} from './components/PrayerAdhanPanel';
-import { FindingsSection } from './components/FindingsSection';
-import { FixedCodePanel } from './components/FixedCodePanel';
-import { FileInspector } from './components/FileInspector';
-import { ArchitectureChecklist } from './components/ArchitectureChecklist';
-import { FIXED_FILES } from './data/fixedFiles';
+import { ShaarawyPlayerControl } from './components/TafsirAndShaarawyView';
+import { AdhanPlayerControl } from './components/PrayerAdhanPanel';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import { ensureUserDocs } from './services/khatmaFirebase';
 import {
   getShaarawyEpisodeUrl,
   SHAARAWY_EPISODES,
@@ -34,22 +27,26 @@ import {
   PrayerTimesData,
 } from './data/prayerTimes';
 
-const FINDING_TO_FIXED_FILE: Record<string, string> = {
-  'tx-collection-get': 'fix-group-repo',
-  'rules-vs-client-assign': 'fix-functions',
-  'private-group-bypass': 'fix-rules',
-  'auth-gate-missing': 'fix-app',
-  'dead-batch-and-juz-id': 'fix-group-repo',
-  'static-screens-unwired': 'fix-groups-screen',
-  'strengths-rtl-quran-safety': 'fix-quran-screen',
-};
-
 export default function App() {
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [activeTab, setActiveTab] = useState<KhatmaTab>('quran');
   const [previewMode, setPreviewMode] = useState<PreviewMode>('enhanced');
-  const [selectedFixedId, setSelectedFixedId] = useState<string>(FIXED_FILES[3].id);
   const [surahNumber, setSurahNumber] = useState(1);
   const [activeAyah, setActiveAyah] = useState(1);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          await ensureUserDocs(user);
+        } catch (err) {
+          console.error('Firebase profile sync failed:', err);
+        }
+      }
+    });
+    return () => unsub();
+  }, []);
 
   // Coordinated Sheikh Al-Shaarawy Audio State (1,117 Episodes)
   const [shaarawyEpisode, setShaarawyEpisode] = useState<ShaarawyEpisode>(
@@ -93,10 +90,6 @@ export default function App() {
   const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastAdhanUrlRef = useRef<string>('');
   const lastAutoTriggeredRef = useRef<string>('');
-  const phoneSectionRef = useRef<HTMLDivElement>(null);
-  const fixedCodeRef = useRef<HTMLDivElement>(null);
-  const tafsirSectionRef = useRef<HTMLElement>(null);
-  const prayerSectionRef = useRef<HTMLElement>(null);
 
   // 1-second clock tick for live prayer countdown & auto-Adhan
   useEffect(() => {
@@ -338,19 +331,8 @@ export default function App() {
     adhanControl,
   };
 
-  const handleFocusAppTab = (tab: KhatmaTab) => {
-    setActiveTab(tab);
-    phoneSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  };
-
-  const handleViewFixedFile = (findingId: string) => {
-    const targetFileId = FINDING_TO_FIXED_FILE[findingId] || FIXED_FILES[0].id;
-    setSelectedFixedId(targetFileId);
-    fixedCodeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F5F0] text-[#17201C]">
+    <>
       {/* Shared Sheikh Al-Shaarawy Audio Element */}
       <audio
         ref={shaarawyAudioRef}
@@ -393,219 +375,32 @@ export default function App() {
         }}
       />
 
-      {/* Top Bar: 3-zone contract */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-[#E5E2D8]">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
-          <a
-            href="#top"
-            className="text-lg font-bold text-[#123D30] whitespace-nowrap shrink-0"
-          >
-            ختمة | KHATMA
-          </a>
+      <KhatmaPhonePreview
+        standalone
+        firebaseUser={firebaseUser}
+        onGoogleSignIn={async () => {
+          await signInWithGoogle();
+        }}
+        onFirebaseSignOut={async () => {
+          await signOutUser();
+        }}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        previewMode={previewMode}
+        onPreviewModeChange={setPreviewMode}
+        surahNumber={surahNumber}
+        activeAyah={activeAyah}
+        onChangeSurahAyah={handleChangeSurahAyah}
+        shaarawyPlayer={shaarawyPlayer}
+        onQuranAudioPlay={() => {
+          setShaarawyPlaying(false);
+          setAdhanPlaying(false);
+        }}
+        quranPauseSignal={quranPauseSignal}
+        prayerProps={prayerProps}
+      />
 
-          <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-[#4B5852]">
-            <a
-              href="#prayer-adhan"
-              className="hover:text-[#123D30] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              مواقيت الصلاة والأذان
-            </a>
-            <a
-              href="#tafsir-shaarawy"
-              className="hover:text-[#123D30] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              الشعراوي والتفسير
-            </a>
-            <a
-              href="#fixed-code"
-              className="hover:text-[#123D30] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              الملفات المُصحَّحة
-            </a>
-            <a
-              href="#findings"
-              className="hover:text-[#123D30] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              نتائج المراجعة
-            </a>
-            <a
-              href="#checklist"
-              className="hover:text-[#123D30] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
-            >
-              خطة الإطلاق
-            </a>
-          </nav>
-
-          <button
-            type="button"
-            onClick={() =>
-              prayerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-            }
-            className="px-4 py-2 rounded-lg bg-[#123D30] hover:bg-[#0D3025] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            مواقيت الصلاة والأذان
-          </button>
-        </div>
-      </header>
-
-      <main id="top" className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-8 space-y-8">
-        {/* Executive Review Intro + Factual Summary Strip */}
-        <section className="space-y-6">
-          <div className="max-w-3xl space-y-2.5">
-            <p className="text-xs font-semibold text-[#15803D]">
-              تطبيق إسلامي متكامل <span aria-hidden="true">·</span> Flutter &amp; Cloud Firestore
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#17201C] leading-snug text-balance">
-              ختمة: المصحف الإلكتروني، التفسير والشعراوي، ومواقيت الصلاة والأذان
-            </h1>
-            <p className="text-sm sm:text-base text-[#3F4A45] leading-relaxed">
-              يضم مواقيت الصلاة الحية حسب المدينة أو الموقع الجغرافي مع تنبيه الأذان بـ ٨ أصوات
-              للمؤذنين، والمصحف الإلكتروني بالإشارة على الآية وتلاوة عدة شيوخ، وحلقات الشعراوي (١١١٧ حلقة).
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-[#E5E2D8] rounded-2xl p-4">
-              <p className="text-xs text-[#5A6660]">الصلاة القادمة</p>
-              <p className="text-xl sm:text-2xl font-bold text-[#123D30] tabular-nums mt-1">
-                {nextPrayer ? `${nextPrayer.nextLabel} · ${nextPrayer.nextTimeFormatted}` : '...'}
-              </p>
-              <p className="text-xs text-[#4B5852] mt-1 tabular-nums">
-                {nextPrayer ? `متبقي ${nextPrayer.countdownArabic}` : 'جاري التحميل'}
-              </p>
-            </div>
-            <div className="bg-white border border-[#E5E2D8] rounded-2xl p-4">
-              <p className="text-xs text-[#5A6660]">حلقات الشيخ الشعراوي</p>
-              <p className="text-2xl font-bold text-[#123D30] tabular-nums mt-1">1,117</p>
-              <p className="text-xs text-[#4B5852] mt-1">مفهرسة بالسورة والآية</p>
-            </div>
-            <div className="bg-white border border-[#E5E2D8] rounded-2xl p-4">
-              <p className="text-xs text-[#5A6660]">كتب التفسير المعتمدة</p>
-              <p className="text-2xl font-bold text-[#15803D] tabular-nums mt-1">9</p>
-              <p className="text-xs text-[#4B5852] mt-1">ابن كثير · السعدي · القرطبي · الميسر...</p>
-            </div>
-            <div className="bg-white border border-[#E5E2D8] rounded-2xl p-4">
-              <p className="text-xs text-[#5A6660]">ملفات الكود المُصحَّحة</p>
-              <p className="text-2xl font-bold text-[#123D30] tabular-nums mt-1">
-                {FIXED_FILES.length}
-              </p>
-              <p className="text-xs text-[#4B5852] mt-1">Dart · Rules · Cloud Functions</p>
-            </div>
-          </div>
-        </section>
-
-        {/* Prayer Times & Adhan Section */}
-        <section
-          id="prayer-adhan"
-          ref={prayerSectionRef}
-          className="bg-white border border-[#D9B96E] rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE3] pb-3.5">
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold text-[#123D30]">
-                مواقيت الصلاة والأذان
-              </h2>
-              <p className="text-xs sm:text-sm text-[#4B5852] mt-0.5">
-                عد تنازلي حي للصلاة القادمة مع إمكانية اختيار المدينة أو GPS وتشغيل الأذان تلقائياً بصوت الحرم المكي أو المدني أو كبار المؤذنين.
-              </p>
-            </div>
-          </div>
-
-          <PrayerAdhanPanel {...prayerProps} />
-        </section>
-
-        {/* Dedicated Sheikh Al-Shaarawy (1,117 Episodes) & Quran Tafsir Studio */}
-        <section
-          id="tafsir-shaarawy"
-          ref={tafsirSectionRef}
-          className="bg-white border border-[#D9B96E] rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFECE3] pb-4">
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold text-[#123D30]">
-                حلقات الشيخ الشعراوي (١١١٧ حلقة) وتفسير القرآن الكريم
-              </h2>
-              <p className="text-xs sm:text-sm text-[#4B5852] mt-1">
-                استمع إلى جميع خواطر الشيخ محمد متولي الشعراوي حسب السورة والآية، واقرأ التفسير
-                من ٩ كتب معتمدة متزامنة مع المصحف الإلكتروني.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleFocusAppTab('quran')}
-              className="px-3.5 py-2 rounded-xl bg-[#E4EFE8] hover:bg-[#D5E7DC] text-[#123D30] text-xs font-bold cursor-pointer whitespace-nowrap"
-            >
-              عرض في محاكي الهاتف
-            </button>
-          </div>
-
-          <TafsirAndShaarawyView
-            surahNumber={surahNumber}
-            activeAyah={activeAyah}
-            onChangeSurahAyah={handleChangeSurahAyah}
-            shaarawyPlayer={shaarawyPlayer}
-          />
-        </section>
-
-        {/* Main 2-Column Workspace: Fixed Code + Audit Details + Live Interactive Phone */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Interactive Mobile Display */}
-          <aside
-            ref={phoneSectionRef}
-            className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24 order-1 lg:order-2"
-          >
-            <div className="space-y-3">
-              <div className="text-center lg:text-right">
-                <h2 className="text-base font-bold text-[#17201C]">العرض التفاعلي للتطبيق</h2>
-                <p className="text-xs text-[#4B5852] mt-0.5">
-                  المصحف الإلكتروني، مواقيت الصلاة والأذان، التفسير، ١١١٧ حلقة للشعراوي، ومجموعات الختمة.
-                </p>
-              </div>
-              <KhatmaPhonePreview
-                activeTab={activeTab}
-                onTabChange={setActiveTab}
-                previewMode={previewMode}
-                onPreviewModeChange={setPreviewMode}
-                surahNumber={surahNumber}
-                activeAyah={activeAyah}
-                onChangeSurahAyah={handleChangeSurahAyah}
-                shaarawyPlayer={shaarawyPlayer}
-                onQuranAudioPlay={() => {
-                  setShaarawyPlaying(false);
-                  setAdhanPlaying(false);
-                }}
-                quranPauseSignal={quranPauseSignal}
-                prayerProps={prayerProps}
-              />
-            </div>
-          </aside>
-
-          {/* Corrected Code & Review Column */}
-          <div className="lg:col-span-7 xl:col-span-8 space-y-10 order-2 lg:order-1">
-            <div ref={fixedCodeRef}>
-              <FixedCodePanel
-                selectedFileId={selectedFixedId}
-                onSelectFileId={setSelectedFixedId}
-              />
-            </div>
-            <FindingsSection
-              onFocusAppTab={handleFocusAppTab}
-              onViewFixedFile={handleViewFixedFile}
-            />
-            <FileInspector />
-            <ArchitectureChecklist />
-          </div>
-        </div>
-      </main>
-
-      <footer className="border-t border-[#E5E2D8] bg-white mt-12">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-[#5A6660]">
-          <span className="font-semibold text-[#123D30]">
-            © ٢٠٢٦ تطبيق ختمة (KHATMA) · جميع الحقوق محفوظة — محمد كرم
-          </span>
-          <span>تطبيق إسلامي متكامل · المصحف · التفسير والشعراوي · مواقيت الصلاة والأذان</span>
-        </div>
-      </footer>
-    </div>
+      <OfflineIndicator />
+    </>
   );
 }

@@ -1,0 +1,357 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Public display identity for a KHATMA user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in groups"
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional avatar URL"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateState": {
+      "title": "UserPrivateState",
+      "description": "Private PII, Quran bookmarks, reading progress, and user preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "lastSurah": {
+          "type": "integer"
+        },
+        "lastAyah": {
+          "type": "integer"
+        },
+        "lastPage": {
+          "type": "integer"
+        },
+        "pagesRead": {
+          "type": "integer"
+        },
+        "bookmarks": {
+          "type": "array",
+          "description": "Saved Mushaf page numbers (max 100)"
+        },
+        "preferredReciterId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "preferredCityId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "preferredMuezzinId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "notificationsEnabled": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "lastSurah",
+        "lastAyah",
+        "lastPage",
+        "pagesRead",
+        "bookmarks",
+        "notificationsEnabled",
+        "updatedAt"
+      ]
+    },
+    "KhatmaGroup": {
+      "title": "KhatmaGroup",
+      "description": "Collaborative Quran Khatma group with 30 Juz assignments.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "founderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "founderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly", "custom"]
+        },
+        "privacy": {
+          "type": "string",
+          "enum": ["private", "public"]
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "UIDs of joined members (max 30)"
+        },
+        "memberNames": {
+          "type": "array",
+          "description": "Display names of participants (max 30)"
+        },
+        "completedParts": {
+          "type": "integer"
+        },
+        "totalParts": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "founderId",
+        "founderName",
+        "frequency",
+        "privacy",
+        "memberIds",
+        "memberNames",
+        "completedParts",
+        "totalParts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Membership record inside a Khatma group.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "founderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["founder", "member"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "founderId", "displayName", "role", "joinedAt"]
+    },
+    "JuzAssignment": {
+      "title": "JuzAssignment",
+      "description": "Individual Juz (1..30) assignment inside a Khatma group.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "founderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupPrivacy": {
+          "type": "string",
+          "enum": ["private", "public"]
+        },
+        "juz": {
+          "type": "integer"
+        },
+        "assignee": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "assigneeUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "groupId",
+        "founderId",
+        "groupPrivacy",
+        "juz",
+        "assignee",
+        "assigneeUid",
+        "completed",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "GroupNotification": {
+      "title": "GroupNotification",
+      "description": "Notification sent automatically to the founder on Juz completion or broadcast by founder to members.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "founderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "audienceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "targetJuz": {
+          "type": "integer"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "visibleToUids": {
+          "type": "array",
+          "description": "Bounded list of UIDs permitted to list this notification (max 30)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "groupId",
+        "groupName",
+        "founderId",
+        "senderId",
+        "title",
+        "body",
+        "audienceLabel",
+        "targetJuz",
+        "read",
+        "visibleToUids",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Public display profile for each authenticated user."
+    },
+    "/users/{userId}/private/settings": {
+      "schema": { "$ref": "#/entities/UserPrivateState" },
+      "description": "Private PII, bookmarks, reading position, and preferences strictly owned by userId."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/KhatmaGroup" },
+      "description": "Collaborative Khatma groups."
+    },
+    "/groups/{groupId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Membership documents for each Khatma group."
+    },
+    "/groups/{groupId}/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/JuzAssignment" },
+      "description": "The 30 Juz assignments (juz_01..juz_30) per Khatma group."
+    },
+    "/groups/{groupId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/GroupNotification" },
+      "description": "Completion alerts to founder and reminder alerts from founder."
+    }
+  }
+}

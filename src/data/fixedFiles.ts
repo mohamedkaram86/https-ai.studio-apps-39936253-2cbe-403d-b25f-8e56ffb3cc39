@@ -2356,6 +2356,113 @@ flutter build appbundle --release
 flutter build ipa --release
 \`\`\`
 ثم ارفع الحزمة عبر **Transporter** أو Xcode Organizer إلى App Store Connect.
+
+---
+
+## 5. تحويل التطبيق إلى APK يتحدث تلقائياً مع كل تعديل هنا (Live-Sync APK)
+التطبيق الآن متوافق بالكامل مع **PWA (autoUpdate)** مما يمنحك طريقتين ليصل أي تعديل يتم هنا مباشرة إلى الموبايل دون إعادة تثبيت:
+
+1. **التثبيت المباشر من متصفح الموبايل (WebAPK):**
+   افتح رابط التطبيق في Chrome على أندرويد واضغط **«تثبيت التطبيق»** من الأعلى؛ سيثبّت أيقونة مستقلة على الهاتف وتتصلك كل التعديلات الجديدة تلقائياً عبر Service Worker.
+2. **إخراج ملف \`.apk\` مستقل خلال دقيقة (عبر PWABuilder):**
+   - انسخ رابط التطبيق المنشور (Shared / Published URL).
+   - افتح موقع \`pwabuilder.com\` وأدخل الرابط ثم اختر **Package for Stores -> Android -> Generate Package**.
+   - نزّل ملف \`.apk\` وثبّته على أي موبايل؛ وبما أنه يربط التطبيق بنفس الرابط الحي فسيظهر أي تعديل جديد فوراً على الموبايل.
+`,
+  },
+  {
+    id: 'fix-live-apk',
+    path: 'live_sync_apk/lib/main.dart',
+    title: 'تغليف التطبيق الحي داخل APK (يسمع فيه كل تعديل فوراً)',
+    badge: 'ملف جديد',
+    language: 'dart',
+    fixesSummary: [
+      'يعرض التطبيق الحي مباشرة داخل Android APK عبر webview_flutter مع دعم الصوتيات والـ RTL',
+      'يسمح بتحديث التطبيق على الموبايل فور تعديله هنا دون إعادة بناء أو تثبيت الـ APK',
+      'يدعم زر الرجوع للخلف ورفع/تحميل الروابط الداخلية بسلاسة',
+    ],
+    content: `import 'package:flutter/material.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+// ضع هنا رابط التطبيق المنشور أو رابط المشاركة ليتم مزامنة كل التعديلات فوراً
+const String kLiveKhatmaUrl =
+    'https://ais-pre-7lx3ahdan7irm5gkt2mqfh-695777294573.europe-west2.run.app';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const KhatmaLiveApkApp());
+}
+
+class KhatmaLiveApkApp extends StatelessWidget {
+  const KhatmaLiveApkApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'ختمة | KHATMA',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF123D30)),
+        useMaterial3: true,
+      ),
+      home: const LiveKhatmaShell(),
+    );
+  }
+}
+
+class LiveKhatmaShell extends StatefulWidget {
+  const LiveKhatmaShell({super.key});
+
+  @override
+  State<LiveKhatmaShell> createState() => _LiveKhatmaShellState();
+}
+
+class _LiveKhatmaShellState extends State<LiveKhatmaShell> {
+  late final WebViewController _controller;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(const Color(0xFFF6F5F0))
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageFinished: (_) {
+            if (mounted) setState(() => _loading = false);
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(kLiveKhatmaUrl));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await _controller.canGoBack()) {
+          await _controller.goBack();
+        }
+      },
+      child: Scaffold(
+        body: SafeArea(
+          child: Stack(
+            children: [
+              WebViewWidget(controller: _controller),
+              if (_loading)
+                const Center(
+                  child: CircularProgressIndicator(color: Color(0xFF123D30)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 `,
   },
 ];
