@@ -1,0 +1,2263 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  BellRing,
+  BookOpen,
+  BookOpenText,
+  Bookmark,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  Headphones,
+  Home,
+  Info,
+  LayoutGrid,
+  Link2,
+  List,
+  LogIn,
+  LogOut,
+  Maximize2,
+  MessageSquareText,
+  Plus,
+  Send,
+  Shield,
+  TrendingUp,
+  User,
+  Users,
+  X,
+} from 'lucide-react';
+import { MushafPdfPage } from './MushafPdfPage';
+import { InteractiveMushafReader } from './InteractiveMushafReader';
+import {
+  ShaarawyPlayerControl,
+  TafsirAndShaarawyView,
+} from './TafsirAndShaarawyView';
+import {
+  AdhanPlayerControl,
+  PrayerAdhanPanel,
+} from './PrayerAdhanPanel';
+import { NextPrayerInfo, PrayerTimesData } from '../data/prayerTimes';
+import {
+  getSurahForPage,
+  SURAH_INDEX,
+  TOTAL_MUSHAF_PAGES,
+} from '../data/surahPages';
+import {
+  fetchSurahUthmani,
+  getAyahAudioUrl,
+  QURAN_RECITERS,
+  SurahUthmaniData,
+} from '../data/quranAudio';
+import {
+  formatWhatsAppKhatmaMessage,
+  getStartPageForJuz,
+  parseWhatsAppKhatmaText,
+  SAMPLE_WHATSAPP_KHATMA_TEXT,
+  WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS,
+} from '../data/whatsappKhatma';
+
+export type KhatmaTab = 'home' | 'quran' | 'groups' | 'progress' | 'profile';
+export type PreviewMode = 'enhanced' | 'original';
+
+interface GroupItem {
+  id: string;
+  name: string;
+  founderName: string;
+  frequency: 'daily' | 'weekly' | 'monthly' | 'custom';
+  privacy: 'private' | 'public';
+  members: string[];
+  assignments: { juz: number; assignee: string; completed: boolean }[];
+}
+
+interface GroupNotification {
+  id: string;
+  groupId: string;
+  groupName: string;
+  title: string;
+  body: string;
+  audienceLabel: string;
+  timeLabel: string;
+  read: boolean;
+  targetJuz?: number;
+}
+
+const FREQUENCY_LABEL: Record<GroupItem['frequency'], string> = {
+  daily: 'يومية',
+  weekly: 'أسبوعية',
+  monthly: 'شهرية',
+  custom: 'مدة مخصصة',
+};
+
+function buildInitialAssignments(members: string[], completedCount: number) {
+  const result: { juz: number; assignee: string; completed: boolean }[] = [];
+  const base = Math.floor(30 / members.length);
+  const rem = 30 % members.length;
+  let juz = 1;
+  for (let i = 0; i < members.length && juz <= 30; i++) {
+    const count = base + (i < rem ? 1 : 0);
+    for (let j = 0; j < count; j++) {
+      result.push({
+        juz,
+        assignee: members[i],
+        completed: juz <= completedCount,
+      });
+      juz++;
+    }
+  }
+  return result;
+}
+
+const INITIAL_GROUPS: GroupItem[] = [
+  {
+    id: 'grp_whatsapp_weekly',
+    name: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
+    founderName: 'أ/ أبو الحسن عمر',
+    frequency: 'weekly',
+    privacy: 'private',
+    members: WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS.map((a) => a.assignee),
+    assignments: WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS.map((a) => ({ ...a })),
+  },
+  {
+    id: 'grp_family',
+    name: 'ختمة العائلة',
+    founderName: 'محمد كرم',
+    frequency: 'weekly',
+    privacy: 'private',
+    members: ['أنت', 'سارة', 'عمر', 'فاطمة', 'خالد', 'نورة'],
+    assignments: buildInitialAssignments(
+      ['أنت', 'سارة', 'عمر', 'فاطمة', 'خالد', 'نورة'],
+      18
+    ),
+  },
+  {
+    id: 'grp_friends',
+    name: 'ختمة الأصدقاء',
+    founderName: 'محمد كرم',
+    frequency: 'daily',
+    privacy: 'public',
+    members: ['أنت', 'يوسف', 'أحمد', 'بلال', 'طارق'],
+    assignments: buildInitialAssignments(
+      ['أنت', 'يوسف', 'أحمد', 'بلال', 'طارق'],
+      11
+    ),
+  },
+];
+
+export interface PhonePrayerProps {
+  prayerData: PrayerTimesData | null;
+  loading: boolean;
+  error: string | null;
+  selectedPresetId: string;
+  onSelectPreset: (presetId: string) => void;
+  onSearchCustomCity: (city: string, country: string) => void;
+  onUseGps: () => void;
+  gpsBusy: boolean;
+  onRetry: () => void;
+  nextPrayer: NextPrayerInfo | null;
+  adhanControl: AdhanPlayerControl;
+}
+
+interface KhatmaPhonePreviewProps {
+  activeTab: KhatmaTab;
+  onTabChange: (tab: KhatmaTab) => void;
+  previewMode: PreviewMode;
+  onPreviewModeChange: (mode: PreviewMode) => void;
+  surahNumber: number;
+  activeAyah: number;
+  onChangeSurahAyah: (surah: number, ayah: number) => void;
+  shaarawyPlayer: ShaarawyPlayerControl;
+  onQuranAudioPlay: () => void;
+  quranPauseSignal: number;
+  prayerProps: PhonePrayerProps;
+}
+
+export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
+  activeTab,
+  onTabChange,
+  previewMode,
+  onPreviewModeChange,
+  surahNumber,
+  activeAyah,
+  onChangeSurahAyah,
+  shaarawyPlayer,
+  onQuranAudioPlay,
+  quranPauseSignal,
+  prayerProps,
+}) => {
+  const [signedIn, setSignedIn] = useState(true);
+  const [showPrayerSheet, setShowPrayerSheet] = useState(false);
+  const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir' | 'pdf'>('electronic');
+  const [quranPage, setQuranPage] = useState(1);
+  const [reciterId, setReciterId] = useState(QURAN_RECITERS[0].id);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [repeatAyah, setRepeatAyah] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [surahData, setSurahData] = useState<SurahUthmaniData | null>(null);
+  const [surahLoading, setSurahLoading] = useState(false);
+  const [surahError, setSurahError] = useState<string | null>(null);
+  const [surahReloadSeed, setSurahReloadSeed] = useState(0);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const lastAudioUrlRef = useRef<string>('');
+  const [bookmarks, setBookmarks] = useState<number[]>([1, 266]);
+  const [pagesReadSession, setPagesReadSession] = useState(4);
+  const [isExpandedReader, setIsExpandedReader] = useState(false);
+  const [groups, setGroups] = useState<GroupItem[]>(INITIAL_GROUPS);
+  const [groupSubView, setGroupSubView] = useState<
+    { type: 'list' } | { type: 'create' } | { type: 'detail'; groupId: string }
+  >({ type: 'detail', groupId: 'grp_whatsapp_weekly' });
+  const [detailLayout, setDetailLayout] = useState<'list' | 'grid'>('list');
+
+  // Create group form state
+  const [createMode, setCreateMode] = useState<'manual' | 'whatsapp'>('whatsapp');
+  const [whatsappInput, setWhatsappInput] = useState('');
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupFreq, setNewGroupFreq] = useState<GroupItem['frequency']>('weekly');
+  const [newGroupPrivacy, setNewGroupPrivacy] = useState<GroupItem['privacy']>('private');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Profile & Notification state
+  const [notifEnabled, setNotifEnabled] = useState(true);
+  const [offlineReady, setOfflineReady] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [showBookmarksSheet, setShowBookmarksSheet] = useState(false);
+  const [showNotifInbox, setShowNotifInbox] = useState(false);
+  const [detailSection, setDetailSection] = useState<'parts' | 'alerts'>('parts');
+  const [showSendNotifSheet, setShowSendNotifSheet] = useState(false);
+  const [notifTargetMode, setNotifTargetMode] = useState<'pending' | 'all'>('pending');
+  const [notifDraftText, setNotifDraftText] = useState(
+    'تذكير لطيف: اقترب موعد إغلاق الخاتمة الأسبوعية، نسأل الله لكم التيسير.'
+  );
+  const [notifications, setNotifications] = useState<GroupNotification[]>([
+    {
+      id: 'n1',
+      groupId: 'grp_whatsapp_weekly',
+      groupName: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
+      title: 'تذكير بالختمة الأسبوعية',
+      body: 'تبقّى ٣ أجزاء فقط (الجزء ١ و ٢ و ١٠) وتكتمل الختمة بإذن الله.',
+      audienceLabel: 'المتبقون (٣ قراء)',
+      timeLabel: 'منذ ١٥ دقيقة',
+      read: false,
+      targetJuz: 1,
+    },
+    {
+      id: 'n2',
+      groupId: 'grp_whatsapp_weekly',
+      groupName: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
+      title: 'تم توثيق قراءة الجزء ٣ ✅',
+      body: 'أتم أ/ محمد كرم قراءة الجزء الثالث، بارك الله فيكم.',
+      audienceLabel: 'إشعار المجموعة',
+      timeLabel: 'منذ ساعة',
+      read: true,
+      targetJuz: 3,
+    },
+  ]);
+
+  const notify = (msg: string) => {
+    setToastMsg(msg);
+    window.setTimeout(() => {
+      setToastMsg((prev) => (prev === msg ? null : prev));
+    }, 2800);
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    setSurahLoading(true);
+    setSurahError(null);
+    fetchSurahUthmani(surahNumber)
+      .then((data) => {
+        if (cancelled) return;
+        setSurahData(data);
+        setSurahLoading(false);
+        if (activeAyah > data.ayahs.length) {
+          onChangeSurahAyah(surahNumber, 1);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSurahError('تعذر تحميل نص السورة، تحقق من الاتصال.');
+        setSurahLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [surahNumber, surahReloadSeed]);
+
+  const isOriginal = previewMode === 'original';
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const reciter =
+      QURAN_RECITERS.find((r) => r.id === reciterId) || QURAN_RECITERS[0];
+    const nextUrl = getAyahAudioUrl(reciter.folder, surahNumber, activeAyah);
+    audio.playbackRate = playbackRate;
+
+    if (lastAudioUrlRef.current !== nextUrl) {
+      lastAudioUrlRef.current = nextUrl;
+      audio.src = nextUrl;
+      setAudioError(null);
+    }
+
+    if (isPlaying && !isOriginal) {
+      onQuranAudioPlay();
+      setAudioLoading(true);
+      audio
+        .play()
+        .then(() => {
+          setAudioLoading(false);
+        })
+        .catch(() => {
+          setAudioLoading(false);
+          setIsPlaying(false);
+        });
+    } else {
+      audio.pause();
+      setAudioLoading(false);
+    }
+  }, [isPlaying, surahNumber, activeAyah, reciterId, playbackRate, isOriginal]);
+
+  useEffect(() => {
+    if (quranPauseSignal > 0) {
+      setIsPlaying(false);
+    }
+  }, [quranPauseSignal]);
+
+  const handleSelectSurah = (nextSurah: number, autoPlay = false) => {
+    const found = SURAH_INDEX.find((s) => s.number === nextSurah);
+    onChangeSurahAyah(nextSurah, 1);
+    if (found) {
+      setQuranPage(found.startPage);
+    }
+    setIsPlaying(autoPlay);
+  };
+
+  const handleSelectAyah = (ayahNum: number, autoPlay = true) => {
+    onChangeSurahAyah(surahNumber, ayahNum);
+    if (autoPlay) {
+      setIsPlaying(true);
+    }
+  };
+
+  const handleCyclePlaybackRate = () => {
+    const rates = [1, 1.25, 0.75];
+    const idx = rates.indexOf(playbackRate);
+    setPlaybackRate(rates[(idx + 1) % rates.length]);
+  };
+
+  const handleAudioEnded = () => {
+    const audio = audioRef.current;
+    if (repeatAyah && audio) {
+      audio.currentTime = 0;
+      audio.play().catch(() => setIsPlaying(false));
+      return;
+    }
+    const total = surahData?.ayahs.length ?? 0;
+    if (activeAyah < total) {
+      onChangeSurahAyah(surahNumber, activeAyah + 1);
+      setPagesReadSession((s) => s + 1);
+      return;
+    }
+    if (surahNumber < 114) {
+      const nextSurah = surahNumber + 1;
+      onChangeSurahAyah(nextSurah, 1);
+      const nextMeta = SURAH_INDEX.find((s) => s.number === nextSurah);
+      if (nextMeta) setQuranPage(nextMeta.startPage);
+      return;
+    }
+    setIsPlaying(false);
+  };
+
+  // Computed stats for ProgressScreen
+  const isCurrentUserAssignee = (assignee: string) =>
+    assignee === 'أنت' || assignee.includes('محمد كرم');
+
+  const completedJuzByUser = groups.reduce(
+    (sum, g) =>
+      sum + g.assignments.filter((a) => isCurrentUserAssignee(a.assignee) && a.completed).length,
+    0
+  );
+  const completedKhatmas = groups.filter((g) =>
+    g.assignments.every((a) => a.completed)
+  ).length;
+
+  const handleToggleBookmark = () => {
+    if (isOriginal) {
+      notify('في الكود الأصلي: زر العلامة المرجعية غير مربوط بـ Firestore بعد.');
+      return;
+    }
+    setBookmarks((prev) => {
+      const exists = prev.includes(quranPage);
+      if (exists) {
+        notify(`تمت إزالة علامة صفحة ${quranPage}`);
+        return prev.filter((p) => p !== quranPage);
+      }
+      notify(`تم حفظ صفحة ${quranPage} في علاماتك`);
+      return [...prev, quranPage].sort((a, b) => a - b);
+    });
+  };
+
+  const handleCreateGroupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (isOriginal) {
+      if (!newGroupName.trim()) {
+        notify('في الكود الأصلي: يعود بصمت عند فراغ الاسم دون رسالة تنبيه.');
+        return;
+      }
+      notify('StateError: يجب تسجيل الدخول أولاً (لا توجد شاشة مصادقة في الكود الأصلي).');
+      return;
+    }
+
+    if (!signedIn) {
+      setFormError('يجب تسجيل الدخول من تبويب «حسابي» لإنشاء مجموعة جديدة.');
+      return;
+    }
+
+    if (createMode === 'whatsapp') {
+      if (!whatsappInput.trim()) {
+        setFormError('يرجى لصق رسالة الختمة من واتساب أو الضغط على «تعبئة مثال».');
+        return;
+      }
+      const parsed = parseWhatsAppKhatmaText(whatsappInput);
+      if (parsed.matchedCount === 0) {
+        setFormError('لم يتم العثور على أسطر مرقّمة من 1 إلى 30 في الرسالة.');
+        return;
+      }
+      const newId = `grp_${Date.now()}`;
+      const uniqueMembers = Array.from(
+        new Set(parsed.assignments.map((a) => a.assignee))
+      );
+      const created: GroupItem = {
+        id: newId,
+        name: newGroupName.trim() || parsed.title,
+        founderName: 'محمد كرم',
+        frequency: parsed.frequency,
+        privacy: newGroupPrivacy,
+        members: uniqueMembers,
+        assignments: parsed.assignments,
+      };
+      setGroups((prev) => [created, ...prev]);
+      setWhatsappInput('');
+      setNewGroupName('');
+      setDetailLayout('list');
+      setGroupSubView({ type: 'detail', groupId: newId });
+      notify(`تم استيراد ${parsed.matchedCount} جزءاً من رسالة واتساب`);
+      return;
+    }
+
+    if (!newGroupName.trim()) {
+      setFormError('يرجى إدخال اسم للمجموعة.');
+      return;
+    }
+
+    const newId = `grp_${Date.now()}`;
+    const members = ['أنت', 'عضو ٢', 'عضو ٣', 'عضو ٤', 'عضو ٥'];
+    const created: GroupItem = {
+      id: newId,
+      name: newGroupName.trim(),
+      founderName: 'محمد كرم',
+      frequency: newGroupFreq,
+      privacy: newGroupPrivacy,
+      members,
+      assignments: buildInitialAssignments(members, 0),
+    };
+    setGroups((prev) => [created, ...prev]);
+    setNewGroupName('');
+    setGroupSubView({ type: 'detail', groupId: newId });
+    notify(`تم إنشاء «${created.name}» وتوزيع الأجزاء الثلاثين`);
+  };
+
+  const handleToggleJuz = (groupId: string, juzNumber: number) => {
+    const targetGroup = groups.find((g) => g.id === groupId);
+    const targetItem = targetGroup?.assignments.find((a) => a.juz === juzNumber);
+    if (!targetGroup || !targetItem) return;
+
+    if (!isCurrentUserAssignee(targetItem.assignee) && groupId !== 'grp_whatsapp_weekly') {
+      notify(`الجزء ${juzNumber} مسند إلى ${targetItem.assignee} (تتحقق القواعد من userId)`);
+      return;
+    }
+
+    const becomingCompleted = !targetItem.completed;
+    const nextAssignments = targetGroup.assignments.map((a) =>
+      a.juz === juzNumber ? { ...a, completed: becomingCompleted } : a
+    );
+    const nextDoneCount = nextAssignments.filter((a) => a.completed).length;
+
+    setGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, assignments: nextAssignments } : g))
+    );
+
+    if (becomingCompleted && !isOriginal) {
+      const readerName =
+        targetItem.assignee === 'أنت' ? 'محمد كرم' : targetItem.assignee;
+      const founderAlert: GroupNotification = {
+        id: `n_done_${Date.now()}`,
+        groupId: targetGroup.id,
+        groupName: targetGroup.name,
+        title: `أتم ${readerName} الجزء ${juzNumber} ✅`,
+        body: `تم تسجيل «تم القراءة» للجزء ${juzNumber} (${nextDoneCount} / 30 مكتملاً).`,
+        audienceLabel: `إشعار تلقائي لمؤسس المجموعة: ${targetGroup.founderName}`,
+        timeLabel: 'الآن',
+        read: false,
+        targetJuz: juzNumber,
+      };
+
+      const extraNotifs: GroupNotification[] = [founderAlert];
+      if (nextDoneCount >= 30) {
+        extraNotifs.unshift({
+          id: `n_full_${Date.now() + 1}`,
+          groupId: targetGroup.id,
+          groupName: targetGroup.name,
+          title: 'اكتملت الختمة 30 / 30 بحمد الله',
+          body: `تقبل الله منكم! اكتملت جميع أجزاء «${targetGroup.name}».`,
+          audienceLabel: `المؤسس (${targetGroup.founderName}) وكل الأعضاء`,
+          timeLabel: 'الآن',
+          read: false,
+        });
+      }
+
+      setNotifications((prev) => [...extraNotifs, ...prev]);
+      notify(
+        nextDoneCount >= 30
+          ? `اكتملت الختمة 30/30 وأُرسل إشعار الإتمام للمؤسس (${targetGroup.founderName})`
+          : `تم تسجيل القراءة للجزء ${juzNumber} وإرسال إشعار تلقائي لمؤسس المجموعة (${targetGroup.founderName})`
+      );
+    }
+  };
+
+  const handleCopyWhatsAppReport = async (grp: GroupItem) => {
+    const text = formatWhatsAppKhatmaMessage(
+      grp.name,
+      FREQUENCY_LABEL[grp.frequency],
+      grp.assignments
+    );
+    try {
+      await navigator.clipboard.writeText(text);
+      notify('تم نسخ قائمة الختمة جاهزة للصق في واتساب');
+    } catch {
+      notify('تعذر الوصول للحافظة؛ يمكنك التحديث داخل القائمة.');
+    }
+  };
+
+  const handleOpenJuzInMushaf = (juzNumber: number) => {
+    const startPage = getStartPageForJuz(juzNumber);
+    setQuranViewMode('pdf');
+    setQuranPage(startPage);
+    onTabChange('quran');
+    notify(`تم فتح الجزء ${juzNumber} (صفحة ${startPage}) في المصحف`);
+  };
+
+  const activeGroup =
+    groupSubView.type === 'detail'
+      ? groups.find((g) => g.id === groupSubView.groupId) || groups[0]
+      : null;
+
+  const isBookmarked = bookmarks.includes(quranPage);
+  const maxPages = isOriginal ? 604 : TOTAL_MUSHAF_PAGES;
+  const activeSurah = getSurahForPage(quranPage);
+
+  const jumpToPage = (nextPage: number, countSession = true) => {
+    const clamped = Math.max(1, Math.min(maxPages, nextPage));
+    setQuranPage(clamped);
+    if (countSession) {
+      setPagesReadSession((s) => s + 1);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-center">
+      {/* Mode switcher */}
+      <div className="w-full max-w-[380px] mb-3 flex items-center justify-between gap-2 bg-white border border-[#E5E2D8] rounded-xl p-1">
+        <button
+          type="button"
+          onClick={() => onPreviewModeChange('enhanced')}
+          className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            previewMode === 'enhanced'
+              ? 'bg-[#123D30] text-white'
+              : 'text-[#4B5852] hover:text-[#17201C]'
+          }`}
+        >
+          المعاينة التفاعلية (المُحسّنة)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            onPreviewModeChange('original');
+            setGroupSubView({ type: 'list' });
+          }}
+          className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+            previewMode === 'original'
+              ? 'bg-[#123D30] text-white'
+              : 'text-[#4B5852] hover:text-[#17201C]'
+          }`}
+        >
+          الوضع الأصلي (الكود المرفق)
+        </button>
+      </div>
+
+      {/* Mobile Viewport Frame */}
+      <div className="relative w-full max-w-[380px] h-[720px] bg-[#F8F7F1] rounded-[36px] border-[8px] border-[#1B2622] shadow-xl overflow-hidden flex flex-col">
+        {/* Top App Status Strip (minimal mobile clock/brand feel) */}
+        <div className="bg-[#123D30] text-white px-5 pt-2.5 pb-1 flex items-center justify-between text-[11px] opacity-90 shrink-0">
+          <span className="tabular-nums font-mono">02:10</span>
+          <span className="font-semibold tracking-wide">ختمة | KHATMA</span>
+          <span className="tabular-nums text-[10px]">RTL · AR</span>
+        </div>
+
+        {/* Screen Content */}
+        <div className="flex-1 overflow-y-auto thin-scroll relative">
+          {/* TAB 1: HOME */}
+          {activeTab === 'home' && (
+            <div className="p-4 space-y-4">
+              {/* Header row */}
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full bg-[#123D30] flex items-center justify-center text-white shrink-0">
+                  <BookOpen className="w-5 h-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs text-black/55">السلام عليكم</p>
+                  <h3 className="text-base font-bold text-[#17201C] truncate">
+                    {!isOriginal && signedIn ? 'مرحباً بك، محمد' : 'مرحباً بك في ختمة'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isOriginal) {
+                      notify('في الكود الأصلي: أيقونة التنبيهات فارغة onPressed: () {}');
+                      return;
+                    }
+                    setShowNotifInbox(true);
+                  }}
+                  className="relative w-10 h-10 rounded-full hover:bg-black/5 flex items-center justify-center text-[#17201C] cursor-pointer"
+                  aria-label="التنبيهات"
+                >
+                  <Bell className="w-5 h-5" />
+                  {!isOriginal && notifications.some((n) => !n.read) && (
+                    <span className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                      {notifications.filter((n) => !n.read).length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {/* Ayah of the Day Card */}
+              <div className="bg-[#123D30] rounded-[22px] p-5 text-white">
+                <p className="text-xs font-bold text-[#D9B96E]">آية اليوم</p>
+                <p className="font-quran text-2xl leading-[1.9] text-center my-4">
+                  ﴿ وَهُوَ مَعَكُمْ أَيْنَ مَا كُنْتُمْ ﴾
+                </p>
+                <p className="text-xs text-white/75">سورة الحديد – 4</p>
+              </div>
+
+              {/* Continue Reading Card */}
+              <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-4 space-y-2.5">
+                <h4 className="font-bold text-sm text-[#17201C]">تابع قراءتك</h4>
+                <p className="text-xs text-black/60 leading-relaxed">
+                  {isOriginal
+                    ? 'ابدأ من آخر موضع حفظته في المصحف.'
+                    : `آخر موضع محفوظ: صفحة ${quranPage} · سورة ${activeSurah.name}.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isOriginal) {
+                      notify('في الكود الأصلي: زر «متابعة القراءة» غير مربوط.');
+                      return;
+                    }
+                    onTabChange('quran');
+                  }}
+                  className="inline-flex items-center gap-2 bg-[#123D30] text-white text-xs font-semibold px-4 py-2.5 rounded-full hover:bg-[#0E3127] transition-colors cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4" />
+                  <span>متابعة القراءة</span>
+                </button>
+              </div>
+
+              {/* Quick Space */}
+              <div className="space-y-2.5">
+                <h4 className="font-bold text-sm text-[#17201C]">مساحتك القرآنية</h4>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOriginal) {
+                        notify('في الكود الأصلي: بطاقة «ختمة جماعية» غير قابلة للنقر.');
+                        return;
+                      }
+                      onTabChange('groups');
+                    }}
+                    className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                  >
+                    <Users className="w-6 h-6 text-[#123D30] mb-2" />
+                    <p className="font-bold text-xs text-[#17201C]">ختمة جماعية</p>
+                    <p className="text-[11px] text-black/55 mt-0.5">شارك أصدقاءك</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOriginal) {
+                        notify('في الكود الأصلي: بطاقة «علاماتي» غير قابلة للنقر.');
+                        return;
+                      }
+                      setShowBookmarksSheet(true);
+                    }}
+                    className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                  >
+                    <Bookmark className="w-6 h-6 text-[#123D30] mb-2" />
+                    <p className="font-bold text-xs text-[#17201C]">علاماتي</p>
+                    <p className="text-[11px] text-black/55 mt-0.5">
+                      {isOriginal ? 'مواضع محفوظة' : `${bookmarks.length} مواضع محفوظة`}
+                    </p>
+                  </button>
+                </div>
+
+                {!isOriginal && (
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowPrayerSheet(true)}
+                      className="w-full bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center shrink-0">
+                          <Clock className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs text-[#123D30]">
+                            مواقيت الصلاة والأذان
+                          </p>
+                          <p className="text-[11px] text-[#4B5852] mt-0.5 truncate tabular-nums">
+                            {prayerProps.nextPrayer
+                              ? `${prayerProps.nextPrayer.nextLabel} ${prayerProps.nextPrayer.nextTimeFormatted} · متبقي ${prayerProps.nextPrayer.countdownArabic}`
+                              : 'عرض المواقيت وتشغيل الأذان'}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronLeft className="w-4 h-4 text-[#123D30] shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuranViewMode('tafsir');
+                        onTabChange('quran');
+                      }}
+                      className="w-full bg-[#F4EFE0] rounded-[18px] border border-[#D9B96E] p-3.5 text-right hover:border-[#123D30] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-full bg-[#123D30] text-[#D9B96E] flex items-center justify-center shrink-0">
+                          <Headphones className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs text-[#123D30]">
+                            حلقات الشيخ الشعراوي والتفسير
+                          </p>
+                          <p className="text-[11px] text-[#4B5852] mt-0.5 truncate">
+                            ١١١٧ حلقة صوتية كاملة + ٩ كتب تفسير
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronLeft className="w-4 h-4 text-[#123D30] shrink-0" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: QURAN */}
+          {activeTab === 'quran' && (
+            <div className="flex flex-col min-h-full">
+              {/* AppBar */}
+              <div className="bg-[#123D30] text-white px-4 py-3 flex items-center justify-between shrink-0">
+                <div className="min-w-0">
+                  <h3 className="font-bold text-base leading-tight">المصحف الشريف</h3>
+                  {!isOriginal && (
+                    <p className="text-[11px] text-[#D9B96E] truncate">
+                      {quranViewMode === 'pdf'
+                        ? `سورة ${activeSurah.name} · ص ${quranPage} / ${TOTAL_MUSHAF_PAGES}`
+                        : quranViewMode === 'tafsir'
+                        ? `تفسير وخواطر سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`
+                        : `سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name} · آية ${activeAyah}`}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {!isOriginal && (
+                    <button
+                      type="button"
+                      onClick={() => setIsExpandedReader(true)}
+                      className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                      title="تكبير المصحف"
+                      aria-label="تكبير المصحف"
+                    >
+                      <Maximize2 className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleToggleBookmark}
+                    className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                    title="إضافة علامة"
+                    aria-label="إضافة علامة"
+                  >
+                    <Bookmark
+                      className={`w-4 h-4 ${
+                        !isOriginal && isBookmarked ? 'fill-[#D9B96E] text-[#D9B96E]' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                {/* Segmented control */}
+                <div className="grid grid-cols-3 bg-[#ECE9DF] p-1 rounded-full shrink-0 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setQuranViewMode('electronic')}
+                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      quranViewMode === 'electronic'
+                        ? 'bg-white text-[#123D30] shadow-xs'
+                        : 'text-[#4B5852]'
+                    }`}
+                  >
+                    <FileText className="w-3 h-3 shrink-0" />
+                    <span>المصحف</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuranViewMode('tafsir')}
+                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      quranViewMode === 'tafsir'
+                        ? 'bg-white text-[#123D30] shadow-xs'
+                        : 'text-[#4B5852]'
+                    }`}
+                  >
+                    <BookOpenText className="w-3 h-3 shrink-0" />
+                    <span>التفسير والشعراوي</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuranViewMode('pdf')}
+                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      quranViewMode === 'pdf'
+                        ? 'bg-white text-[#123D30] shadow-xs'
+                        : 'text-[#4B5852]'
+                    }`}
+                  >
+                    <BookOpen className="w-3 h-3 shrink-0" />
+                    <span>PDF</span>
+                  </button>
+                </div>
+
+                {/* Surah & Page Jump Bar (Enhanced mode, Electronic & PDF) */}
+                {!isOriginal && quranViewMode !== 'tafsir' && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      value={quranViewMode === 'pdf' ? activeSurah.number : surahNumber}
+                      onChange={(e) => {
+                        const surahNum = Number(e.target.value);
+                        handleSelectSurah(surahNum, false);
+                      }}
+                      aria-label="اختر السورة"
+                      className="flex-1 min-w-0 bg-white border border-[#DCD7C9] rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                    >
+                      {SURAH_INDEX.map((s) => (
+                        <option key={s.number} value={s.number}>
+                          {s.number}. سورة {s.name} (ص {s.startPage})
+                        </option>
+                      ))}
+                    </select>
+                    {quranViewMode === 'pdf' && (
+                      <div className="flex items-center gap-1 bg-white border border-[#DCD7C9] rounded-xl px-2 py-1 shrink-0">
+                        <span className="text-[11px] text-[#5A6660]">ص</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={TOTAL_MUSHAF_PAGES}
+                          value={quranPage}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            if (!Number.isNaN(v)) {
+                              jumpToPage(v, false);
+                            }
+                          }}
+                          aria-label="رقم الصفحة"
+                          className="w-11 text-center text-xs font-bold tabular-nums text-[#123D30] focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Reading Surface */}
+                <div className="flex-1 bg-[#FFFCF4] border border-[#D9B96E] rounded-2xl p-2 flex flex-col items-center justify-center text-center min-h-[380px]">
+                  {quranViewMode === 'pdf' ? (
+                    isOriginal ? (
+                      <div className="space-y-2.5 p-3">
+                        <div className="w-12 h-12 rounded-full bg-[#123D30]/8 mx-auto flex items-center justify-center text-[#123D30]">
+                          <BookOpen className="w-6 h-6" />
+                        </div>
+                        <p className="text-sm font-semibold text-[#17201C]">
+                          لم تتم إضافة صور صفحات المصحف بعد
+                        </p>
+                        <p className="text-xs text-black/55 tabular-nums">صفحة {quranPage} من 604</p>
+                      </div>
+                    ) : (
+                      <MushafPdfPage page={quranPage} className="min-h-[360px]" />
+                    )
+                  ) : isOriginal ? (
+                    <div className="space-y-3 p-4">
+                      <p className="text-base font-bold text-[#123D30]">المصحف النصي</p>
+                      <p className="text-sm leading-loose text-[#17201C]">
+                        سيظهر هنا النص العثماني المعتمد بعد إضافة حزمة القرآن المراجعة.
+                      </p>
+                      <p className="text-[11px] text-black/55 leading-relaxed">
+                        هذا موضع مخصص للمحتوى القرآني الموثق، وليس نصاً قرآنياً تجريبياً.
+                      </p>
+                    </div>
+                  ) : quranViewMode === 'tafsir' ? (
+                    <TafsirAndShaarawyView
+                      surahNumber={surahNumber}
+                      activeAyah={activeAyah}
+                      onChangeSurahAyah={onChangeSurahAyah}
+                      shaarawyPlayer={shaarawyPlayer}
+                      compact
+                    />
+                  ) : (
+                    <InteractiveMushafReader
+                      surahData={surahData}
+                      surahLoading={surahLoading}
+                      surahError={surahError}
+                      onRetrySurah={() => setSurahReloadSeed((s) => s + 1)}
+                      surahNumber={surahNumber}
+                      activeAyah={activeAyah}
+                      onSelectAyah={handleSelectAyah}
+                      reciterId={reciterId}
+                      onChangeReciter={setReciterId}
+                      isPlaying={isPlaying}
+                      audioLoading={audioLoading}
+                      audioError={audioError}
+                      onTogglePlay={() => setIsPlaying((p) => !p)}
+                      repeatAyah={repeatAyah}
+                      onToggleRepeat={() => setRepeatAyah((r) => !r)}
+                      playbackRate={playbackRate}
+                      onCycleRate={handleCyclePlaybackRate}
+                      onOpenTafsir={() => setQuranViewMode('tafsir')}
+                      compact
+                    />
+                  )}
+                </div>
+
+                {/* Pagination */}
+                {quranViewMode === 'pdf' ? (
+                  <div className="flex items-center justify-between px-2 py-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={quranPage <= 1}
+                      onClick={() => jumpToPage(quranPage - 1)}
+                      className="w-9 h-9 rounded-full hover:bg-black/5 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                      aria-label="الصفحة السابقة"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                    <span className="text-xs font-semibold tabular-nums text-[#17201C]">
+                      صفحة {quranPage} من {maxPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={quranPage >= maxPages}
+                      onClick={() => jumpToPage(quranPage + 1)}
+                      className="w-9 h-9 rounded-full hover:bg-black/5 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                      aria-label="الصفحة التالية"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                  </div>
+                ) : quranViewMode === 'electronic' && !isOriginal ? (
+                  <div className="flex items-center justify-between px-2 py-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={surahNumber <= 1}
+                      onClick={() => handleSelectSurah(Math.max(1, surahNumber - 1), false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 disabled:opacity-30 text-xs font-semibold text-[#123D30] cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                      <span>السورة السابقة</span>
+                    </button>
+                    <span className="text-[11px] font-semibold tabular-nums text-[#5A6660]">
+                      سورة {surahNumber} / 114
+                    </span>
+                    <button
+                      type="button"
+                      disabled={surahNumber >= 114}
+                      onClick={() => handleSelectSurah(Math.min(114, surahNumber + 1), false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 disabled:opacity-30 text-xs font-semibold text-[#123D30] cursor-pointer"
+                    >
+                      <span>السورة التالية</span>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: GROUPS */}
+          {activeTab === 'groups' && (
+            <div className="flex flex-col h-full">
+              {/* AppBar */}
+              <div className="bg-[#123D30] text-white px-4 py-3 flex items-center gap-2 shrink-0">
+                {groupSubView.type !== 'list' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError(null);
+                      setGroupSubView({ type: 'list' });
+                    }}
+                    className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                    aria-label="رجوع"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                )}
+                <h3 className="font-bold text-base">
+                  {groupSubView.type === 'create'
+                    ? 'إنشاء مجموعة جديدة'
+                    : groupSubView.type === 'detail' && activeGroup
+                    ? activeGroup.name
+                    : 'الختمات الجماعية'}
+                </h3>
+              </div>
+
+              {/* Group List */}
+              {groupSubView.type === 'list' && (
+                <div className="p-4 space-y-3 pb-20 relative">
+                  <div>
+                    <h4 className="font-bold text-base text-[#17201C]">
+                      اجتمعوا على قراءة القرآن الكريم
+                    </h4>
+                    <p className="text-xs text-black/60 mt-1">
+                      أنشئ مجموعة للعائلة أو الأصدقاء ووزّع الأجزاء بسهولة.
+                    </p>
+                  </div>
+
+                  {groups.map((grp) => {
+                    const done = grp.assignments.filter((a) => a.completed).length;
+                    const pct = Math.round((done / 30) * 100);
+                    return (
+                      <button
+                        key={grp.id}
+                        type="button"
+                        onClick={() => {
+                          if (isOriginal) {
+                            notify(
+                              'في الكود الأصلي: بطاقات المجموعات ثابتة ولا تفتح شاشة التفاصيل.'
+                            );
+                            return;
+                          }
+                          setGroupSubView({ type: 'detail', groupId: grp.id });
+                        }}
+                        className="w-full text-right bg-white rounded-[18px] border border-[#EAE7DE] p-4 space-y-3 hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center shrink-0">
+                            <Users className="w-5 h-5" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="font-bold text-sm text-[#17201C] truncate">
+                              {grp.name}
+                            </p>
+                            <p className="text-xs text-black/55">
+                              {FREQUENCY_LABEL[grp.frequency]} ·{' '}
+                              <span className="tabular-nums">{grp.members.length} أعضاء</span>
+                            </p>
+                          </div>
+                          <ChevronLeft className="w-4 h-4 text-black/45 shrink-0" />
+                        </div>
+                        <div>
+                          <div className="h-1.5 w-full bg-[#E8E5DC] rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#123D30] transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <p className="text-[11px] text-black/55 mt-1.5 tabular-nums">
+                            {pct}% مكتمل ({done} / 30 جزء)
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                  {/* Floating Action Button */}
+                  <div className="sticky bottom-3 flex justify-end pt-2 pointer-events-none">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError(null);
+                        setGroupSubView({ type: 'create' });
+                      }}
+                      className="pointer-events-auto inline-flex items-center gap-2 bg-[#123D30] text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg hover:bg-[#0D3025] transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>إنشاء ختمة</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Create Group Form (Manual + WhatsApp Import) */}
+              {groupSubView.type === 'create' && (
+                <form onSubmit={handleCreateGroupSubmit} className="p-4 space-y-3.5">
+                  {!isOriginal && (
+                    <div className="grid grid-cols-2 bg-[#ECE9DF] p-1 rounded-full">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateMode('whatsapp');
+                          setFormError(null);
+                        }}
+                        className={`py-1.5 px-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                          createMode === 'whatsapp'
+                            ? 'bg-white text-[#123D30] shadow-xs'
+                            : 'text-[#4B5852]'
+                        }`}
+                      >
+                        <MessageSquareText className="w-3.5 h-3.5" />
+                        <span>استيراد من واتساب</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreateMode('manual');
+                          setFormError(null);
+                        }}
+                        className={`py-1.5 px-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                          createMode === 'manual'
+                            ? 'bg-white text-[#123D30] shadow-xs'
+                            : 'text-[#4B5852]'
+                        }`}
+                      >
+                        <Users className="w-3.5 h-3.5" />
+                        <span>إنشاء يدوي</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {createMode === 'whatsapp' && !isOriginal ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-[#17201C]">
+                          الصق رسالة قائمة الختمة من واتساب
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setWhatsappInput(SAMPLE_WHATSAPP_KHATMA_TEXT)}
+                          className="text-[11px] font-semibold text-[#123D30] underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                        >
+                          تعبئة مثال الأسبوعية
+                        </button>
+                      </div>
+                      <textarea
+                        rows={7}
+                        value={whatsappInput}
+                        onChange={(e) => setWhatsappInput(e.target.value)}
+                        placeholder={`مثال:\n1- أ/ هدير عربي\n2- أ/ يوسف أبو بكر\n3- أ/ محمد كرم ✅`}
+                        className="w-full rounded-xl border border-[#D4CFC2] bg-white p-3 text-xs leading-relaxed text-[#17201C] focus:outline-none focus:border-[#123D30] thin-scroll"
+                      />
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-[#17201C]">
+                          اسم مخصص (اختياري)
+                        </label>
+                        <input
+                          type="text"
+                          value={newGroupName}
+                          onChange={(e) => setNewGroupName(e.target.value)}
+                          placeholder="يُستخرج تلقائياً من الرسالة إن تُرك فارغاً"
+                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2 text-xs text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-[#17201C]">
+                          اسم المجموعة
+                        </label>
+                        <input
+                          type="text"
+                          value={newGroupName}
+                          onChange={(e) => setNewGroupName(e.target.value)}
+                          placeholder="مثال: ختمة رمضان المبارك"
+                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-[#17201C]">
+                          نوع الختمة
+                        </label>
+                        <select
+                          value={newGroupFreq}
+                          onChange={(e) =>
+                            setNewGroupFreq(e.target.value as GroupItem['frequency'])
+                          }
+                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                        >
+                          <option value="daily">يومية</option>
+                          <option value="weekly">أسبوعية</option>
+                          <option value="monthly">شهرية</option>
+                          <option value="custom">مدة مخصصة</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-[#17201C]">
+                          خصوصية المجموعة
+                        </label>
+                        <select
+                          value={newGroupPrivacy}
+                          onChange={(e) =>
+                            setNewGroupPrivacy(e.target.value as GroupItem['privacy'])
+                          }
+                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                        >
+                          <option value="private">خاصة برابط دعوة</option>
+                          <option value="public">عامة</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
+
+                  {formError && (
+                    <p className="text-xs text-[#DC2626] font-medium bg-[#FEE2E2] rounded-xl px-3 py-2">
+                      {formError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    className="w-full bg-[#123D30] text-white text-sm font-semibold py-3 rounded-full hover:bg-[#0E3127] transition-colors cursor-pointer"
+                  >
+                    {createMode === 'whatsapp' && !isOriginal
+                      ? 'تحويل الرسالة إلى ختمة تفاعلية'
+                      : 'إنشاء المجموعة'}
+                  </button>
+                </form>
+              )}
+
+              {/* Group Detail (30 Juz In-App Tracker + Push Notifications) */}
+              {groupSubView.type === 'detail' && activeGroup && (() => {
+                const doneCount = activeGroup.assignments.filter((a) => a.completed).length;
+                const pendingAssignments = activeGroup.assignments.filter((a) => !a.completed);
+                const groupAlerts = notifications.filter((n) => n.groupId === activeGroup.id);
+
+                const handleDispatchNotification = (
+                  mode: 'pending' | 'all' | 'single',
+                  message: string,
+                  singleItem?: { juz: number; assignee: string }
+                ) => {
+                  const trimmed = message.trim();
+                  if (!trimmed) return;
+                  const audienceLabel =
+                    mode === 'single' && singleItem
+                      ? `تذكير فردي · ${singleItem.assignee}`
+                      : mode === 'pending'
+                      ? `المتبقون (${pendingAssignments.length} قراء)`
+                      : `كل الأعضاء (${activeGroup.assignments.length})`;
+
+                  const newNotif: GroupNotification = {
+                    id: `n_${Date.now()}`,
+                    groupId: activeGroup.id,
+                    groupName: activeGroup.name,
+                    title:
+                      mode === 'single' && singleItem
+                        ? `تذكير بقراءة الجزء ${singleItem.juz}`
+                        : mode === 'pending'
+                        ? 'تذكير للمتبقين في الختمة'
+                        : 'تنبيه لجميع أعضاء المجموعة',
+                    body: trimmed,
+                    audienceLabel,
+                    timeLabel: 'الآن',
+                    read: false,
+                    targetJuz: singleItem?.juz,
+                  };
+                  setNotifications((prev) => [newNotif, ...prev]);
+                  setShowSendNotifSheet(false);
+                  notify(
+                    mode === 'single' && singleItem
+                      ? `تم إرسال إشعار تذكير إلى ${singleItem.assignee} (الجزء ${singleItem.juz})`
+                      : `تم إرسال الإشعار داخل التطبيق إلى ${audienceLabel}`
+                  );
+                };
+
+                const handleCopyInviteLink = async () => {
+                  const link = `https://khatma.app/join/${activeGroup.id}`;
+                  try {
+                    await navigator.clipboard.writeText(link);
+                  } catch {
+                    // ignore clipboard fallback
+                  }
+                  notify(`تم نسخ رابط دعوة المجموعة: ${link}`);
+                };
+
+                return (
+                  <div className="p-3.5 space-y-3">
+                    {/* Progress & Notification Actions Card */}
+                    <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] text-black/55 truncate">
+                            {FREQUENCY_LABEL[activeGroup.frequency]} · المؤسس:{' '}
+                            <span className="font-semibold text-[#123D30]">
+                              {activeGroup.founderName}
+                            </span>
+                          </p>
+                          <p className="text-sm font-bold text-[#17201C] mt-0.5 tabular-nums">
+                            {doneCount} من 30 جزءاً مكتملاً
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleCopyInviteLink}
+                            className="p-1.5 rounded-lg border border-[#E5E2D8] bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] cursor-pointer"
+                            title="نسخ رابط دعوة للمجموعة"
+                            aria-label="نسخ رابط الدعوة"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyWhatsAppReport(activeGroup)}
+                            className="p-1.5 rounded-lg border border-[#E5E2D8] bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] cursor-pointer"
+                            title="نسخ التقرير كرسالة واتساب"
+                            aria-label="نسخ التقرير"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 w-full bg-[#E8E5DC] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#123D30] transition-all"
+                          style={{ width: `${Math.round((doneCount / 30) * 100)}%` }}
+                        />
+                      </div>
+
+                      {/* Primary In-App Notification Trigger */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotifTargetMode(pendingAssignments.length > 0 ? 'pending' : 'all');
+                          setShowSendNotifSheet(true);
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] hover:bg-[#0D3025] text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <BellRing className="w-4 h-4 text-[#D9B96E] shrink-0" />
+                        <span>
+                          {pendingAssignments.length > 0
+                            ? `إرسال إشعار للمتبقين (${pendingAssignments.length})`
+                            : 'إرسال إشعار لجميع الأعضاء'}
+                        </span>
+                      </button>
+
+                      {/* Sub-navigation: Parts vs Notification Log + List/Grid switch */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <div className="grid grid-cols-2 bg-[#ECE9DF] p-0.5 rounded-lg flex-1">
+                          <button
+                            type="button"
+                            onClick={() => setDetailSection('parts')}
+                            className={`py-1 px-2 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                              detailSection === 'parts'
+                                ? 'bg-white text-[#123D30] shadow-xs'
+                                : 'text-[#4B5852]'
+                            }`}
+                          >
+                            الأجزاء (30)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailSection('alerts')}
+                            className={`py-1 px-2 rounded-md text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
+                              detailSection === 'alerts'
+                                ? 'bg-white text-[#123D30] shadow-xs'
+                                : 'text-[#4B5852]'
+                            }`}
+                          >
+                            سجل الإشعارات ({groupAlerts.length})
+                          </button>
+                        </div>
+
+                        {detailSection === 'parts' && (
+                          <div className="flex items-center gap-0.5 bg-[#F6F5F0] p-0.5 rounded-lg border border-[#E5E2D8] shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setDetailLayout('list')}
+                              className={`p-1 rounded-md cursor-pointer ${
+                                detailLayout === 'list'
+                                  ? 'bg-white text-[#123D30] shadow-xs'
+                                  : 'text-[#5A6660]'
+                              }`}
+                              title="عرض قائمة"
+                              aria-label="عرض قائمة"
+                            >
+                              <List className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDetailLayout('grid')}
+                              className={`p-1 rounded-md cursor-pointer ${
+                                detailLayout === 'grid'
+                                  ? 'bg-white text-[#123D30] shadow-xs'
+                                  : 'text-[#5A6660]'
+                              }`}
+                              title="عرض شبكة"
+                              aria-label="عرض شبكة"
+                            >
+                              <LayoutGrid className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Section 1: 30 Juz Parts */}
+                    {detailSection === 'parts' ? (
+                      detailLayout === 'list' ? (
+                        <div className="bg-white rounded-[18px] border border-[#EAE7DE] divide-y divide-[#F0EDE4] overflow-hidden">
+                          {activeGroup.assignments.map((item) => {
+                            const isMine = isCurrentUserAssignee(item.assignee);
+                            const startPg = getStartPageForJuz(item.juz);
+                            return (
+                              <div
+                                key={item.juz}
+                                className={`px-3 py-2.5 flex items-center justify-between gap-1.5 ${
+                                  isMine ? 'bg-[#FFFCF4]' : ''
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleJuz(activeGroup.id, item.juz)}
+                                  className="flex-1 min-w-0 flex items-center gap-2 text-right cursor-pointer"
+                                >
+                                  <span
+                                    className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                                      item.completed
+                                        ? 'bg-[#15803D] border-[#15803D] text-white'
+                                        : 'border-[#C9C3B4] bg-white'
+                                    }`}
+                                  >
+                                    {item.completed && <Check className="w-3.5 h-3.5" />}
+                                  </span>
+                                  <span className="text-xs font-bold text-[#123D30] tabular-nums w-5 shrink-0">
+                                    {item.juz}-
+                                  </span>
+                                  <span
+                                    className={`text-xs truncate ${
+                                      item.completed
+                                        ? 'text-[#17201C] font-semibold'
+                                        : 'text-[#4B5852] font-medium'
+                                    }`}
+                                  >
+                                    {item.assignee}
+                                  </span>
+                                  {isMine && (
+                                    <span className="text-[10px] font-bold text-[#9A6B16] shrink-0">
+                                      (أنت)
+                                    </span>
+                                  )}
+                                </button>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {!item.completed && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleToggleJuz(activeGroup.id, item.juz)}
+                                        className="px-2 py-1 rounded-lg bg-[#E4EFE8] hover:bg-[#123D30] hover:text-white text-[#123D30] text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer"
+                                        title={`تسجيل تم القراءة للجزء ${item.juz} وإبلاغ المؤسس`}
+                                      >
+                                        تم القراءة
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleDispatchNotification(
+                                            'single',
+                                            `تذكير لطيف: لم يُسجَّل إتمام الجزء ${item.juz} بعد في ${activeGroup.name}.`,
+                                            { juz: item.juz, assignee: item.assignee }
+                                          )
+                                        }
+                                        className="p-1.5 rounded-lg bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] cursor-pointer"
+                                        title={`إرسال إشعار تذكير إلى ${item.assignee}`}
+                                        aria-label={`تذكير ${item.assignee}`}
+                                      >
+                                        <Bell className="w-3 h-3" />
+                                      </button>
+                                    </>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenJuzInMushaf(item.juz)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] text-[10px] font-semibold whitespace-nowrap cursor-pointer"
+                                    title={`قراءة الجزء ${item.juz} من صفحة ${startPg}`}
+                                  >
+                                    <BookOpen className="w-3 h-3" />
+                                    <span className="tabular-nums">ص {startPg}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-3 gap-2">
+                          {activeGroup.assignments.map((item) => {
+                            const isMine = isCurrentUserAssignee(item.assignee);
+                            return (
+                              <div
+                                key={item.juz}
+                                className={`p-2 rounded-xl border text-right transition-colors flex flex-col justify-between gap-1.5 ${
+                                  item.completed
+                                    ? 'bg-[#E4EFE8] border-[#123D30]/40 text-[#123D30]'
+                                    : isMine
+                                    ? 'bg-[#FFFCF4] border-[#D9B96E] text-[#17201C]'
+                                    : 'bg-white border-[#EAE7DE] text-[#4B5852]'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleJuz(activeGroup.id, item.juz)}
+                                  className="w-full text-right cursor-pointer"
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-xs font-bold tabular-nums">
+                                      جزء {item.juz}
+                                    </span>
+                                    {item.completed && <Check className="w-3.5 h-3.5 text-[#123D30]" />}
+                                  </div>
+                                  <p className="text-[10px] mt-1 truncate">{item.assignee}</p>
+                                </button>
+                                <div className="flex items-center justify-between gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenJuzInMushaf(item.juz)}
+                                    className="text-[10px] font-semibold text-[#123D30] underline underline-offset-2 cursor-pointer"
+                                  >
+                                    ص {getStartPageForJuz(item.juz)}
+                                  </button>
+                                  {!item.completed && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDispatchNotification(
+                                          'single',
+                                          `تذكير لطيف بقراءة الجزء ${item.juz}.`,
+                                          { juz: item.juz, assignee: item.assignee }
+                                        )
+                                      }
+                                      className="p-1 rounded bg-[#FEF3C7] text-[#92400E] cursor-pointer"
+                                      title="تذكير"
+                                    >
+                                      <Bell className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )
+                    ) : (
+                      /* Section 2: Group Notification History */
+                      <div className="space-y-2">
+                        {groupAlerts.length === 0 ? (
+                          <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-5 text-center text-xs text-black/55">
+                            لم تُرسل إشعارات لهذه المجموعة بعد.
+                          </div>
+                        ) : (
+                          groupAlerts.map((n) => (
+                            <div
+                              key={n.id}
+                              className="bg-white rounded-[16px] border border-[#EAE7DE] p-3 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[#123D30]">{n.title}</span>
+                                <span className="text-[10px] text-black/45">{n.timeLabel}</span>
+                              </div>
+                              <p className="text-xs text-[#17201C] leading-relaxed">{n.body}</p>
+                              <p className="text-[10px] font-semibold text-[#5A6660]">
+                                المستهدفون: {n.audienceLabel}
+                              </p>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+
+                    {/* Bottom Sheet for Sending Group Notification */}
+                    {showSendNotifSheet && (
+                      <div
+                        className="absolute inset-0 bg-black/45 z-20 flex items-end"
+                        onClick={() => setShowSendNotifSheet(false)}
+                      >
+                        <div
+                          className="w-full bg-white rounded-t-3xl p-4 space-y-3"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-between">
+                            <h4 className="font-bold text-sm text-[#17201C]">
+                              إرسال إشعار لأعضاء المجموعة
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => setShowSendNotifSheet(false)}
+                              className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setNotifTargetMode('pending')}
+                              className={`py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                                notifTargetMode === 'pending'
+                                  ? 'bg-[#E4EFE8] border-[#123D30] text-[#123D30]'
+                                  : 'bg-white border-[#E5E2D8] text-[#4B5852]'
+                              }`}
+                            >
+                              المتبقون فقط ({pendingAssignments.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setNotifTargetMode('all')}
+                              className={`py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                                notifTargetMode === 'all'
+                                  ? 'bg-[#E4EFE8] border-[#123D30] text-[#123D30]'
+                                  : 'bg-white border-[#E5E2D8] text-[#4B5852]'
+                              }`}
+                            >
+                              كل الأعضاء (30)
+                            </button>
+                          </div>
+
+                          {notifTargetMode === 'pending' && pendingAssignments.length > 0 && (
+                            <p className="text-[11px] text-[#5A6660] bg-[#F8F7F1] rounded-xl px-3 py-2 leading-relaxed">
+                              سيصل الإشعار إلى:{' '}
+                              {pendingAssignments
+                                .map((a) => `${a.assignee} (ج ${a.juz})`)
+                                .join('، ')}
+                            </p>
+                          )}
+
+                          <textarea
+                            rows={3}
+                            value={notifDraftText}
+                            onChange={(e) => setNotifDraftText(e.target.value)}
+                            className="w-full rounded-xl border border-[#D4CFC2] bg-white p-2.5 text-xs leading-relaxed text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                          />
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleDispatchNotification(notifTargetMode, notifDraftText)
+                            }
+                            className="w-full inline-flex items-center justify-center gap-2 bg-[#123D30] hover:bg-[#0D3025] text-white text-xs font-bold py-3 rounded-full cursor-pointer"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>إرسال الإشعار الآن عبر التطبيق</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* TAB 4: PROGRESS */}
+          {activeTab === 'progress' && (
+            <div className="flex flex-col h-full">
+              <div className="bg-[#123D30] text-white px-4 py-3 shrink-0">
+                <h3 className="font-bold text-base">إنجازاتي</h3>
+              </div>
+              <div className="p-4 space-y-4">
+                <h4 className="font-bold text-lg text-[#17201C]">رحلتك مع القرآن</h4>
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                      {isOriginal ? 0 : completedKhatmas}
+                    </p>
+                    <p className="text-[11px] text-black/65 mt-1">ختمات مكتملة</p>
+                  </div>
+                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                      {isOriginal ? 0 : completedJuzByUser}
+                    </p>
+                    <p className="text-[11px] text-black/65 mt-1">أجزاء مقروءة</p>
+                  </div>
+                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                      {isOriginal ? 0 : pagesReadSession}
+                    </p>
+                    <p className="text-[11px] text-black/65 mt-1">صفحات مقروءة</p>
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-4 text-xs text-black/70 leading-relaxed">
+                  {isOriginal
+                    ? 'ستظهر إحصائياتك هنا بعد تسجيل القراءة وإتمام الأجزاء. (في الكود المرفق حالياً: الأرقام ثابتة 0).'
+                    : `أتممت ${completedJuzByUser} جزءاً ضمن ختماتك الجماعية وتصفحت ${pagesReadSession} صفحات. جرّب إتمام جزء من تبويب الختمات لمشاهدة التحديث الفوري.`}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: PROFILE */}
+          {activeTab === 'profile' && (
+            <div className="flex flex-col h-full">
+              <div className="bg-[#123D30] text-white px-4 py-3 shrink-0">
+                <h3 className="font-bold text-base">حسابي</h3>
+              </div>
+              <div className="p-4 space-y-4">
+                <div className="flex flex-col items-center py-2">
+                  <div className="w-16 h-16 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center">
+                    <User className="w-8 h-8" />
+                  </div>
+                  <p className="font-bold text-base mt-2.5 text-[#17201C]">
+                    {!isOriginal && signedIn ? 'محمد كرم' : 'زائر ختمة'}
+                  </p>
+                  {!isOriginal && (
+                    <p className="text-xs text-black/55 mt-0.5">
+                      {signedIn ? 'حساب موثق · Firebase Auth' : 'وضع الزائر (سجّل للمزامنة)'}
+                    </p>
+                  )}
+                </div>
+
+                <div className="bg-white rounded-[18px] border border-[#EAE7DE] divide-y divide-[#EAE7DE]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOriginal) {
+                        notify('في الكود الأصلي: عناصر الحساب غير مربوطة.');
+                        return;
+                      }
+                      setSignedIn((s) => !s);
+                      notify(signedIn ? 'تم تسجيل الخروج' : 'تم تسجيل الدخول بنجاح');
+                    }}
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                  >
+                    {signedIn && !isOriginal ? (
+                      <LogOut className="w-4 h-4 text-[#123D30]" />
+                    ) : (
+                      <LogIn className="w-4 h-4 text-[#123D30]" />
+                    )}
+                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                      {isOriginal
+                        ? 'البيانات الشخصية'
+                        : signedIn
+                        ? 'تسجيل الخروج (تبديل حالة المصادقة)'
+                        : 'تسجيل الدخول عبر Firebase'}
+                    </span>
+                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOriginal) {
+                        notify('في الكود الأصلي: عنصر التنبيهات غير مربوط.');
+                        return;
+                      }
+                      setNotifEnabled((n) => !n);
+                    }}
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                  >
+                    <Bell className="w-4 h-4 text-[#123D30]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                      التنبيهات
+                    </span>
+                    {!isOriginal && (
+                      <span className="text-[11px] font-semibold text-[#123D30]">
+                        {notifEnabled ? 'مفعّلة' : 'متوقفة'}
+                      </span>
+                    )}
+                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isOriginal) {
+                        notify('في الكود الأصلي: المحتوى دون إنترنت غير مربوط.');
+                        return;
+                      }
+                      setOfflineReady((o) => !o);
+                    }}
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-[#123D30]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                      المحتوى دون إنترنت
+                    </span>
+                    {!isOriginal && (
+                      <span className="text-[11px] font-semibold text-[#123D30]">
+                        {offlineReady ? 'محمّل' : 'بانتظار الحزمة'}
+                      </span>
+                    )}
+                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      notify('القواعد تحصر القراءة بصاحب الحساب وتفحص عضوية المجموعة.')
+                    }
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                  >
+                    <Shield className="w-4 h-4 text-[#123D30]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                      الخصوصية والأمان
+                    </span>
+                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      notify('تطبيق ختمة — جميع الحقوق محفوظة © محمد كرم')
+                    }
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                  >
+                    <Info className="w-4 h-4 text-[#123D30]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                      عن تطبيق ختمة
+                    </span>
+                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                  </button>
+                </div>
+
+                <div className="bg-[#F4EFE0] border border-[#D9B96E]/70 rounded-2xl px-4 py-3 text-center space-y-0.5">
+                  <p className="text-xs font-bold text-[#123D30]">
+                    جميع الحقوق محفوظة © محمد كرم
+                  </p>
+                  <p className="text-[11px] text-[#4B5852]">
+                    تطبيق ختمة | KHATMA · ٢٠٢٦
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Notifications Inbox Sheet */}
+          {showNotifInbox && (
+            <div
+              className="absolute inset-0 bg-black/45 z-20 flex items-end"
+              onClick={() => setShowNotifInbox(false)}
+            >
+              <div
+                className="w-full bg-white rounded-t-3xl p-4 space-y-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#17201C]">إشعارات المجموعات</h4>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+                      }
+                      className="text-[11px] font-semibold text-[#123D30] cursor-pointer"
+                    >
+                      قراءة الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowNotifInbox(false)}
+                      className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-2 max-h-60 overflow-y-auto thin-scroll">
+                  {notifications.map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={() => {
+                        setNotifications((prev) =>
+                          prev.map((x) => (x.id === n.id ? { ...x, read: true } : x))
+                        );
+                        setShowNotifInbox(false);
+                        setGroupSubView({ type: 'detail', groupId: n.groupId });
+                        onTabChange('groups');
+                      }}
+                      className={`w-full text-right p-3 rounded-xl border transition-colors cursor-pointer ${
+                        n.read
+                          ? 'bg-[#F8F7F1] border-[#EAE7DE]'
+                          : 'bg-[#FFFCF4] border-[#D9B96E]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#123D30]">{n.title}</span>
+                        <span className="text-[10px] text-black/45">{n.timeLabel}</span>
+                      </div>
+                      <p className="text-xs text-[#17201C] mt-1 leading-relaxed">{n.body}</p>
+                      <p className="text-[10px] text-[#5A6660] mt-1">
+                        {n.groupName} · {n.audienceLabel}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Bookmarks Overlay Sheet */}
+          {showBookmarksSheet && (
+            <div className="absolute inset-0 bg-black/40 z-20 flex items-end">
+              <div className="w-full bg-white rounded-t-3xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#17201C]">علاماتي المحفوظة</h4>
+                  <button
+                    type="button"
+                    onClick={() => setShowBookmarksSheet(false)}
+                    className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {bookmarks.length === 0 ? (
+                  <p className="text-xs text-black/55 py-3 text-center">
+                    لا توجد علامات محفوظة حالياً.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {bookmarks.map((pg) => (
+                      <button
+                        key={pg}
+                        type="button"
+                        onClick={() => {
+                          setQuranPage(pg);
+                          setShowBookmarksSheet(false);
+                          onTabChange('quran');
+                        }}
+                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F8F7F1] hover:bg-[#ECE9DF] text-xs font-semibold cursor-pointer"
+                      >
+                        <span className="tabular-nums">صفحة {pg}</span>
+                        <span className="text-[#123D30]">فتح في المصحف</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Prayer Times & Adhan Sheet inside Phone */}
+          {showPrayerSheet && (
+            <div className="absolute inset-0 bg-black/45 z-20 flex items-end">
+              <div className="w-full max-h-[90%] bg-[#F8F7F1] rounded-t-3xl p-4 space-y-3 overflow-y-auto thin-scroll">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#123D30]">
+                    مواقيت الصلاة والأذان
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrayerSheet(false)}
+                    className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <PrayerAdhanPanel {...prayerProps} compact />
+              </div>
+            </div>
+          )}
+
+          {/* Toast Notification inside Phone */}
+          {toastMsg && (
+            <div className="absolute bottom-3 inset-x-3 z-30 bg-[#1B2622] text-white text-xs rounded-xl px-3.5 py-2.5 shadow-lg leading-relaxed">
+              {toastMsg}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Navigation Bar (5 Tabs matching HomeShell) */}
+        <nav className="bg-white border-t border-[#E5E2D8] grid grid-cols-5 px-1 py-1.5 shrink-0">
+          {(
+            [
+              { id: 'home', label: 'الرئيسية', Icon: Home },
+              { id: 'quran', label: 'المصحف', Icon: BookOpen },
+              { id: 'groups', label: 'الختمات', Icon: Users },
+              { id: 'progress', label: 'إنجازاتي', Icon: TrendingUp },
+              { id: 'profile', label: 'حسابي', Icon: User },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  onTabChange(id);
+                  if (id !== 'groups') {
+                    setShowBookmarksSheet(false);
+                  }
+                }}
+                className="flex flex-col items-center justify-center py-1 rounded-xl transition-colors cursor-pointer"
+              >
+                <div
+                  className={`px-3 py-1 rounded-full transition-colors ${
+                    active ? 'bg-[#E4EFE8] text-[#123D30]' : 'text-[#5A6660]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                </div>
+                <span
+                  className={`text-[10px] mt-0.5 whitespace-nowrap ${
+                    active ? 'font-bold text-[#123D30]' : 'text-[#5A6660]'
+                  }`}
+                >
+                  {label}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {/* Single Shared Audio Element for Verse-by-Verse Playback */}
+      <audio
+        ref={audioRef}
+        preload="none"
+        onEnded={handleAudioEnded}
+        onCanPlay={() => setAudioLoading(false)}
+        onError={() => {
+          setAudioLoading(false);
+          setIsPlaying(false);
+          setAudioError('تعذر تشغيل التلاوة الصوتية حالياً.');
+        }}
+      />
+
+      {/* Expanded Mushaf Reader Overlay Modal (Electronic + Tafsir/Shaarawy + PDF) */}
+      {isExpandedReader && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsExpandedReader(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[92vh] bg-[#F8F7F1] rounded-2xl border border-[#D9B96E] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-[#123D30] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <BookOpen className="w-5 h-5 text-[#D9B96E] shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="font-bold text-sm truncate">
+                    {quranViewMode === 'pdf'
+                      ? `المصحف الشريف · سورة ${activeSurah.name}`
+                      : quranViewMode === 'tafsir'
+                      ? `التفسير وحلقات الشيخ الشعراوي · سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`
+                      : `المصحف الإلكتروني · سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`}
+                  </h3>
+                  <p className="text-[11px] text-white/75 tabular-nums">
+                    {quranViewMode === 'pdf'
+                      ? `صفحة ${quranPage} من ${TOTAL_MUSHAF_PAGES}`
+                      : `الآية ${activeAyah} من ${surahData?.numberOfAyahs ?? 0}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  value={quranViewMode === 'pdf' ? activeSurah.number : surahNumber}
+                  onChange={(e) => {
+                    const surahNum = Number(e.target.value);
+                    handleSelectSurah(surahNum, false);
+                  }}
+                  aria-label="اختر السورة في العرض الموسع"
+                  className="bg-white/10 text-white border border-white/20 rounded-lg px-2 py-1.5 text-xs font-semibold focus:outline-none"
+                >
+                  {SURAH_INDEX.map((s) => (
+                    <option key={s.number} value={s.number} className="text-[#17201C] bg-white">
+                      {s.number}. {s.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setQuranViewMode('electronic')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    quranViewMode === 'electronic'
+                      ? 'bg-[#D9B96E] text-[#123D30]'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  المصحف
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuranViewMode('tafsir')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    quranViewMode === 'tafsir'
+                      ? 'bg-[#D9B96E] text-[#123D30]'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  التفسير والشعراوي
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuranViewMode('pdf')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    quranViewMode === 'pdf'
+                      ? 'bg-[#D9B96E] text-[#123D30]'
+                      : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                >
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsExpandedReader(false)}
+                  className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
+                  aria-label="إغلاق"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Large Mushaf / Tafsir Content */}
+            <div className="flex-1 overflow-y-auto p-4 flex justify-center bg-[#F3EFE2]">
+              {quranViewMode === 'pdf' ? (
+                <div className="w-full max-w-[520px] border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-2 shadow-sm">
+                  <MushafPdfPage page={quranPage} className="min-h-[540px]" />
+                </div>
+              ) : quranViewMode === 'tafsir' ? (
+                <div className="w-full border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-4 shadow-sm">
+                  <TafsirAndShaarawyView
+                    surahNumber={surahNumber}
+                    activeAyah={activeAyah}
+                    onChangeSurahAyah={onChangeSurahAyah}
+                    shaarawyPlayer={shaarawyPlayer}
+                  />
+                </div>
+              ) : (
+                <div className="w-full max-w-[640px] border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-3 shadow-sm">
+                  <InteractiveMushafReader
+                    surahData={surahData}
+                    surahLoading={surahLoading}
+                    surahError={surahError}
+                    onRetrySurah={() => setSurahReloadSeed((s) => s + 1)}
+                    surahNumber={surahNumber}
+                    activeAyah={activeAyah}
+                    onSelectAyah={handleSelectAyah}
+                    reciterId={reciterId}
+                    onChangeReciter={setReciterId}
+                    isPlaying={isPlaying}
+                    audioLoading={audioLoading}
+                    audioError={audioError}
+                    onTogglePlay={() => setIsPlaying((p) => !p)}
+                    repeatAyah={repeatAyah}
+                    onToggleRepeat={() => setRepeatAyah((r) => !r)}
+                    playbackRate={playbackRate}
+                    onCycleRate={handleCyclePlaybackRate}
+                    onOpenTafsir={() => setQuranViewMode('tafsir')}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Modal Pagination */}
+            {quranViewMode === 'pdf' ? (
+              <div className="bg-white border-t border-[#E5E2D8] px-4 py-2.5 flex items-center justify-between shrink-0">
+                <button
+                  type="button"
+                  disabled={quranPage <= 1}
+                  onClick={() => jumpToPage(quranPage - 1)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                  <span>السابقة</span>
+                </button>
+
+                <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-[#17201C]">
+                  <span>صفحة</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={TOTAL_MUSHAF_PAGES}
+                    value={quranPage}
+                    onChange={(e) => {
+                      const v = parseInt(e.target.value, 10);
+                      if (!Number.isNaN(v)) jumpToPage(v, false);
+                    }}
+                    aria-label="انتقال إلى صفحة"
+                    className="w-14 text-center border border-[#D4CFC2] rounded-lg py-1 font-bold text-[#123D30]"
+                  />
+                  <span>من {TOTAL_MUSHAF_PAGES}</span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={quranPage >= TOTAL_MUSHAF_PAGES}
+                  onClick={() => jumpToPage(quranPage + 1)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                >
+                  <span>التالية</span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+            ) : quranViewMode === 'electronic' ? (
+              <div className="bg-white border-t border-[#E5E2D8] px-4 py-2.5 flex items-center justify-between shrink-0">
+                <button
+                  type="button"
+                  disabled={surahNumber <= 1}
+                  onClick={() => handleSelectSurah(Math.max(1, surahNumber - 1), false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                  <span>السورة السابقة</span>
+                </button>
+                <span className="text-xs font-semibold tabular-nums text-[#17201C]">
+                  سورة {surahNumber} من 114
+                </span>
+                <button
+                  type="button"
+                  disabled={surahNumber >= 114}
+                  onClick={() => handleSelectSurah(Math.min(114, surahNumber + 1), false)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                >
+                  <span>السورة التالية</span>
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

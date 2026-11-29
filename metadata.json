@@ -1,0 +1,6 @@
+{
+  "name": "مراجعة تطبيق ختمة | KHATMA App Review",
+  "description": "مراجعة تقنية وتصميمية شاملة لتطبيق ختمة (Flutter + Firebase) مع معاينة تفاعلية حية لشاشات التطبيق.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

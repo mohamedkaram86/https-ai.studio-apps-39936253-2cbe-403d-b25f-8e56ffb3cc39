@@ -1,0 +1,90 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function member(groupId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/groupMembers/$(groupId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/groupMembers/$(groupId + '_' + request.auth.uid)).data.status == 'active';
+    }
+    function manager(groupId) {
+      return member(groupId) &&
+        get(/databases/$(database)/documents/groupMembers/$(groupId + '_' + request.auth.uid)).data.role in ['owner', 'moderator'];
+    }
+
+    match /users/{uid} {
+      allow read: if isSelf(uid);
+      allow create: if isSelf(uid);
+      allow update: if isSelf(uid) &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'photoUrl', 'preferredLocale', 'timezone', 'notificationEnabled', 'lastSeenAt']);
+      allow delete: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if resource.data.privacy == 'public' || member(groupId);
+      // Production creation should be performed by a trusted Cloud Function.
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if manager(groupId);
+    }
+
+    match /groupMembers/{memberDocId} {
+      allow read: if signedIn() &&
+        (resource.data.userId == request.auth.uid || member(resource.data.groupId));
+      allow create: if signedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        (
+          request.resource.data.role == 'member' ||
+          (request.resource.data.role == 'owner' &&
+           getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.ownerId == request.auth.uid)
+        );
+      allow update, delete: if manager(resource.data.groupId);
+    }
+
+    match /khatmaRuns/{runId} {
+      allow read: if member(resource.data.groupId);
+      allow create: if manager(request.resource.data.groupId);
+      allow update: if manager(resource.data.groupId);
+      allow delete: if false;
+
+      match /assignments/{assignmentId} {
+        allow read: if member(get(/databases/$(database)/documents/khatmaRuns/$(runId)).data.groupId);
+        allow update: if signedIn() &&
+          resource.data.userId == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'completedAt', 'updatedAt']) &&
+          request.resource.data.status == 'completed';
+        allow create, delete: if false;
+      }
+
+      match /audit/{eventId} {
+        allow read: if manager(get(/databases/$(database)/documents/khatmaRuns/$(runId)).data.groupId);
+        allow write: if false;
+      }
+    }
+
+    match /bookmarks/{bookmarkId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update: if signedIn() && resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == request.auth.uid;
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /readingSessions/{sessionId} {
+      allow read, create: if signedIn() &&
+        (request.resource == null ? resource.data.userId == request.auth.uid :
+         request.resource.data.userId == request.auth.uid);
+      allow update, delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    match /quranContentVersions/{versionId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

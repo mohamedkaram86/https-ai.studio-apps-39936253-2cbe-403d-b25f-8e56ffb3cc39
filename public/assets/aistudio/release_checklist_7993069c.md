@@ -1,0 +1,15 @@
+# Release checklist
+- [ ] Firebase project created
+- [ ] Email/password auth enabled
+- [ ] FlutterFire configuration generated
+- [ ] Firestore rules deployed and tested in Emulator
+- [ ] Composite indexes deployed
+- [ ] Cloud Functions added for trusted operations
+- [ ] Quran text and page images sourced, licensed and verified
+- [ ] Offline content download/version/checksum flow implemented
+- [ ] FCM token registration and notification functions implemented
+- [ ] App Check enabled
+- [ ] Android/iOS signing configured
+- [ ] Privacy policy and terms published
+- [ ] Accessibility, RTL and device tests passed
+- [ ] Store listing and review completed
