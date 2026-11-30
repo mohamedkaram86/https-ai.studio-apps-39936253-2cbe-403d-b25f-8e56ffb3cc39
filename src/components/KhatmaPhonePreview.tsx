@@ -38,6 +38,7 @@ import {
 import { ThemeMode, useTheme } from '../hooks/useTheme';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InteractiveMushafReader } from './InteractiveMushafReader';
+import { HijriConverterSheet, HijriDateBannerCard } from './HijriCalendarWidget';
 import {
   AdSenseBanner,
   ensureAdSenseScriptLoaded,
@@ -209,6 +210,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [cloudAssignments, setCloudAssignments] = useState<Record<string, GroupAssignmentItem[]>>({});
   const [cloudNotifications, setCloudNotifications] = useState<GroupNotification[]>([]);
   const [showPrayerSheet, setShowPrayerSheet] = useState(false);
+  const [showHijriConverter, setShowHijriConverter] = useState(false);
   const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir'>('electronic');
   const [quranPage, setQuranPage] = useState(1);
   const [reciterId, setReciterId] = useState(QURAN_RECITERS[0].id);
@@ -1043,6 +1045,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
                 </button>
               </div>
+
+              {/* Dual Hijri & Gregorian Date Widget + Converter Trigger */}
+              {!isOriginal && (
+                <HijriDateBannerCard
+                  timezone={prayerProps.prayerData?.timezone}
+                  onOpenConverter={() => setShowHijriConverter(true)}
+                />
+              )}
 
               {/* Ayah of the Day Card */}
               <div className="bg-[#123D30] dark:bg-[#0B241C] border border-transparent dark:border-[#24352D] rounded-[22px] p-5 text-white">
@@ -2770,6 +2780,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             );
           })}
         </nav>
+
+        {/* Hijri / Gregorian Date Converter Sheet */}
+        <HijriConverterSheet
+          open={showHijriConverter}
+          onClose={() => setShowHijriConverter(false)}
+          timezone={prayerProps.prayerData?.timezone}
+        />
       </div>
 
       {/* Single Shared Audio Element for Verse-by-Verse Playback */}
