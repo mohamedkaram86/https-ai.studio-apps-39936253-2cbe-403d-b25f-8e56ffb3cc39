@@ -1,19 +1,33 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Maximize2,
   Pause,
   Play,
   RefreshCw,
   Repeat,
   Volume2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   QURAN_RECITERS,
   SurahUthmaniData,
   toArabicDigits,
 } from '../data/quranAudio';
+
+const FONT_SCALE_CLASSES = [
+  'text-[19px] leading-[2.15]',
+  'text-[22px] leading-[2.2]',
+  'text-[25px] leading-[2.25]',
+  'text-[28px] leading-[2.3]',
+  'text-[32px] leading-[2.35]',
+  'text-[36px] leading-[2.4]',
+] as const;
+
+const FONT_STORAGE_KEY = 'khatma_mushaf_font_idx';
 
 interface InteractiveMushafReaderProps {
   surahData: SurahUthmaniData | null;
@@ -34,6 +48,8 @@ interface InteractiveMushafReaderProps {
   playbackRate: number;
   onCycleRate: () => void;
   onOpenTafsir?: () => void;
+  onExpandScreen?: () => void;
+  isExpanded?: boolean;
   compact?: boolean;
 }
 
@@ -56,12 +72,41 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
   playbackRate,
   onCycleRate,
   onOpenTafsir,
+  onExpandScreen,
+  isExpanded = false,
   compact = false,
 }) => {
   const activeAyahRef = useRef<HTMLSpanElement | null>(null);
+  const [fontIdx, setFontIdx] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(FONT_STORAGE_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed < FONT_SCALE_CLASSES.length) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return isExpanded ? 3 : 1;
+  });
+
   const currentReciter =
     QURAN_RECITERS.find((r) => r.id === reciterId) || QURAN_RECITERS[0];
   const totalAyahs = surahData?.ayahs.length ?? 0;
+
+  const changeFontIdx = (delta: number) => {
+    setFontIdx((prev) => {
+      const next = Math.max(0, Math.min(FONT_SCALE_CLASSES.length - 1, prev + delta));
+      try {
+        localStorage.setItem(FONT_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (activeAyahRef.current) {
@@ -73,16 +118,20 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
   }, [activeAyah, surahNumber, surahData]);
 
   return (
-    <div className="w-full h-full flex flex-col gap-2 text-right">
-      {/* Reciter & Playback Controls */}
-      <div className="bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] rounded-xl p-2 space-y-2 shrink-0">
+    <div className="w-full h-full flex-1 min-h-0 flex flex-col gap-2 text-right">
+      {/* Reciter, Playback & Font Zoom Controls */}
+      <div
+        className={`bg-white dark:bg-[#15201B] border-[#E5E2D8] dark:border-[#24352D] p-2 space-y-2 shrink-0 ${
+          isExpanded ? 'border-b rounded-none sm:border sm:rounded-xl' : 'border rounded-xl'
+        }`}
+      >
         <div className="flex items-center gap-1.5">
           <Volume2 className="w-3.5 h-3.5 text-[#123D30] dark:text-[#D9B96E] shrink-0" />
           <select
             value={reciterId}
             onChange={(e) => onChangeReciter(e.target.value)}
             aria-label="اختر القارئ"
-            className="flex-1 min-w-0 bg-[#F8F7F1] dark:bg-[#0E1512] border border-[#DCD7C9] dark:border-[#24352D] rounded-lg px-2 py-1 text-[11px] font-bold text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
+            className="flex-1 min-w-0 bg-[#F8F7F1] dark:bg-[#0E1512] border border-[#DCD7C9] dark:border-[#24352D] rounded-lg px-2 py-1.5 text-[11px] font-bold text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
           >
             {QURAN_RECITERS.map((r) => (
               <option key={r.id} value={r.id} className="dark:bg-[#15201B] dark:text-[#F1EDE2]">
@@ -90,6 +139,30 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
               </option>
             ))}
           </select>
+
+          {/* Font Size Zoom Controls */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={fontIdx <= 0}
+              onClick={() => changeFontIdx(-1)}
+              className="w-8 h-8 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-[#F8F7F1] dark:bg-[#0E1512] hover:bg-[#ECE9DF] dark:hover:bg-[#1E2C25] disabled:opacity-35 flex items-center justify-center text-[#123D30] dark:text-[#E5C97B] cursor-pointer"
+              title="تصغير الخط"
+              aria-label="تصغير خط المصحف"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={fontIdx >= FONT_SCALE_CLASSES.length - 1}
+              onClick={() => changeFontIdx(1)}
+              className="w-8 h-8 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-[#F8F7F1] dark:bg-[#0E1512] hover:bg-[#ECE9DF] dark:hover:bg-[#1E2C25] disabled:opacity-35 flex items-center justify-center text-[#123D30] dark:text-[#E5C97B] cursor-pointer"
+              title="تكبير الخط"
+              aria-label="تكبير خط المصحف"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-1.5">
@@ -98,7 +171,7 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
               type="button"
               disabled={activeAyah <= 1}
               onClick={() => onSelectAyah(Math.max(1, activeAyah - 1), isPlaying)}
-              className="w-7 h-7 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 flex items-center justify-center text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 flex items-center justify-center text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
               title="الآية السابقة"
               aria-label="الآية السابقة"
             >
@@ -127,7 +200,7 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
               onClick={() =>
                 onSelectAyah(Math.min(totalAyahs, activeAyah + 1), isPlaying)
               }
-              className="w-7 h-7 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 flex items-center justify-center text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
+              className="w-8 h-8 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 flex items-center justify-center text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
               title="الآية التالية"
               aria-label="الآية التالية"
             >
@@ -139,7 +212,7 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
             <button
               type="button"
               onClick={onToggleRepeat}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[10px] font-bold cursor-pointer whitespace-nowrap ${
                 repeatAyah
                   ? 'bg-[#E4EFE8] dark:bg-[#1E3B2F] border-[#123D30] dark:border-[#D9B96E] text-[#123D30] dark:text-[#E5C97B]'
                   : 'bg-white dark:bg-[#0E1512] border-[#E5E2D8] dark:border-[#24352D] text-[#5A6660] dark:text-[#9CB0A6]'
@@ -153,11 +226,23 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
             <button
               type="button"
               onClick={onCycleRate}
-              className="px-2 py-1 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-white dark:bg-[#0E1512] hover:bg-[#F6F5F0] dark:hover:bg-[#1E2C25] text-[10px] font-mono font-bold text-[#123D30] dark:text-[#E5C97B] tabular-nums cursor-pointer"
+              className="px-2 py-1.5 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-white dark:bg-[#0E1512] hover:bg-[#F6F5F0] dark:hover:bg-[#1E2C25] text-[10px] font-mono font-bold text-[#123D30] dark:text-[#E5C97B] tabular-nums cursor-pointer"
               title="سرعة التلاوة"
             >
               {playbackRate}x
             </button>
+
+            {onExpandScreen && (
+              <button
+                type="button"
+                onClick={onExpandScreen}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#E4EFE8] dark:bg-[#1E3B2F] hover:bg-[#D5E7DC] dark:hover:bg-[#264A3B] text-[#123D30] dark:text-[#E5C97B] text-[10px] font-bold whitespace-nowrap cursor-pointer"
+                title="تكبير المصحف بملء الشاشة"
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>ملء الشاشة</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -166,21 +251,25 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
         )}
       </div>
 
-      {/* Uthmani Quran Text Area with Ayah Highlighting */}
+      {/* Uthmani Quran Text Area — expands to fill full mobile screen */}
       <div
-        className={`flex-1 overflow-y-auto thin-scroll px-2.5 py-3 bg-[#FFFCF4] dark:bg-[#111A16] rounded-xl border border-[#EAE2CB] dark:border-[#24352D] ${
-          compact ? 'max-h-[295px]' : 'max-h-[460px]'
+        className={`flex-1 min-h-0 overflow-y-auto thin-scroll bg-[#FFFCF4] dark:bg-[#111A16] ${
+          isExpanded
+            ? 'px-4 py-4 sm:px-6 sm:py-5 border-0 sm:border sm:border-[#EAE2CB] dark:sm:border-[#24352D] rounded-none sm:rounded-xl'
+            : compact
+            ? 'px-3 py-3 border border-[#EAE2CB] dark:border-[#24352D] rounded-xl min-h-[290px]'
+            : 'px-4 py-4 border border-[#EAE2CB] dark:border-[#24352D] rounded-xl'
         }`}
       >
         {surahLoading && (
-          <div className="h-full min-h-[200px] flex flex-col items-center justify-center gap-2 text-[#123D30] dark:text-[#D9B96E]">
-            <Loader2 className="w-5 h-5 animate-spin" />
+          <div className="h-full min-h-[220px] flex flex-col items-center justify-center gap-2 text-[#123D30] dark:text-[#D9B96E]">
+            <Loader2 className="w-6 h-6 animate-spin" />
             <span className="text-xs font-semibold">جاري تحميل آيات السورة...</span>
           </div>
         )}
 
         {!surahLoading && surahError && (
-          <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center gap-2.5 p-3">
+          <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center gap-2.5 p-3">
             <p className="text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">{surahError}</p>
             <button
               type="button"
@@ -194,29 +283,27 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
         )}
 
         {!surahLoading && !surahError && surahData && (
-          <div className="space-y-3">
+          <div className="space-y-4">
             {/* Surah Header Ornament */}
-            <div className="bg-[#F4EFE0] dark:bg-[#192620] border border-[#D9B96E] dark:border-[#3B3422] rounded-xl px-3 py-2 text-center">
-              <p className="font-quran text-base font-bold text-[#123D30] dark:text-[#E5C97B]">
+            <div className="bg-[#F4EFE0] dark:bg-[#192620] border border-[#D9B96E] dark:border-[#3B3422] rounded-xl px-3 py-2.5 text-center">
+              <p className="font-quran text-lg font-bold text-[#123D30] dark:text-[#E5C97B]">
                 {surahData.name}
               </p>
-              <p className="text-[10px] text-[#5A6660] dark:text-[#9CB0A6] tabular-nums">
+              <p className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6] tabular-nums">
                 {surahData.revelationType} · {toArabicDigits(surahData.numberOfAyahs)} آية
               </p>
             </div>
 
             {/* Basmala for Surahs 2..114 except 9 */}
             {surahNumber !== 1 && surahNumber !== 9 && (
-              <p className="font-quran text-lg text-center text-[#123D30] dark:text-[#D9B96E] py-0.5">
+              <p className="font-quran text-xl text-center text-[#123D30] dark:text-[#D9B96E] py-1">
                 بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ
               </p>
             )}
 
             {/* Continuous Ayah-by-Ayah Flow with Interactive Highlighting */}
             <div
-              className={`font-quran text-right text-[#17201C] dark:text-[#F1EDE2] ${
-                compact ? 'text-[19px] leading-[2.2]' : 'text-[24px] leading-[2.3]'
-              }`}
+              className={`font-quran text-right text-[#17201C] dark:text-[#F1EDE2] ${FONT_SCALE_CLASSES[fontIdx]}`}
               dir="rtl"
             >
               {surahData.ayahs.map((ayah) => {
@@ -258,8 +345,8 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
       </div>
 
       {/* Active Ayah Status Footer */}
-      {surahData && (
-        <div className="flex items-center justify-between gap-2 px-2 py-1 bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] rounded-lg text-[10px] text-[#4B5852] dark:text-[#9CB0A6] shrink-0">
+      {surahData && !isExpanded && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] rounded-lg text-[10px] text-[#4B5852] dark:text-[#9CB0A6] shrink-0">
           <span className="font-bold text-[#123D30] dark:text-[#E5C97B] tabular-nums whitespace-nowrap">
             الآية {activeAyah} من {surahData.numberOfAyahs}
           </span>

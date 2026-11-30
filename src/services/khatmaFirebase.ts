@@ -4,7 +4,6 @@ import {
   doc,
   getDoc,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -233,7 +232,8 @@ export async function saveUserPrivateSettings(
 
 export function subscribeUserGroups(
   uid: string,
-  onData: (groups: CloudGroupItem[]) => void
+  onData: (groups: CloudGroupItem[]) => void,
+  onError?: (error: Error) => void
 ): () => void {
   const path = 'groups';
   const q = query(
@@ -261,35 +261,177 @@ export function subscribeUserGroups(
       onData(list);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribePublicGroups(
+  onData: (groups: CloudGroupItem[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  const path = 'groups';
+  const q = query(
+    collection(db, 'groups'),
+    where('privacy', '==', 'public')
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: CloudGroupItem[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name || ''),
+          founderId: String(data.founderId || ''),
+          founderName: String(data.founderName || ''),
+          frequency: (data.frequency as CloudGroupItem['frequency']) || 'weekly',
+          privacy: (data.privacy as CloudGroupItem['privacy']) || 'public',
+          memberIds: Array.isArray(data.memberIds) ? data.memberIds : [],
+          memberNames: Array.isArray(data.memberNames) ? data.memberNames : [],
+          completedParts: Number(data.completedParts || 0),
+          totalParts: Number(data.totalParts || 30),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export function subscribeSingleGroup(
+  groupId: string,
+  onData: (group: CloudGroupItem | null) => void,
+  onError?: (error: Error) => void
+): () => void {
+  const path = `groups/${groupId}`;
+  const ref = doc(db, 'groups', groupId);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const data = snap.data();
+      onData({
+        id: snap.id,
+        name: String(data.name || ''),
+        founderId: String(data.founderId || ''),
+        founderName: String(data.founderName || ''),
+        frequency: (data.frequency as CloudGroupItem['frequency']) || 'weekly',
+        privacy: (data.privacy as CloudGroupItem['privacy']) || 'public',
+        memberIds: Array.isArray(data.memberIds) ? data.memberIds : [],
+        memberNames: Array.isArray(data.memberNames) ? data.memberNames : [],
+        completedParts: Number(data.completedParts || 0),
+        totalParts: Number(data.totalParts || 30),
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     }
   );
 }
 
 export function subscribeGroupAssignments(
   groupId: string,
-  onData: (assignments: CloudJuzAssignment[]) => void
+  options: { isPublic: boolean; founderId?: string; currentUid?: string },
+  onData: (assignments: CloudJuzAssignment[]) => void,
+  onError?: (error: Error) => void
 ): () => void {
   const path = `groups/${groupId}/assignments`;
-  const q = query(collection(db, 'groups', groupId, 'assignments'), orderBy('juz', 'asc'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items: CloudJuzAssignment[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          juz: Number(data.juz || 1),
-          assignee: String(data.assignee || ''),
-          assigneeUid: String(data.assigneeUid || ''),
-          completed: Boolean(data.completed),
-        };
-      });
+
+  // Public groups & group founders can stream directly via Firestore list rules without composite indexes
+  if (options.isPublic || (options.currentUid && options.founderId === options.currentUid)) {
+    const q = options.isPublic
+      ? query(
+          collection(db, 'groups', groupId, 'assignments'),
+          where('groupPrivacy', '==', 'public')
+        )
+      : query(
+          collection(db, 'groups', groupId, 'assignments'),
+          where('founderId', '==', options.currentUid!)
+        );
+
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items: CloudJuzAssignment[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            return {
+              juz: Number(data.juz || 1),
+              assignee: String(data.assignee || ''),
+              assigneeUid: String(data.assigneeUid || ''),
+              completed: Boolean(data.completed),
+            };
+          })
+          .sort((a, b) => a.juz - b.juz);
+        onData(items);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+        }
+      }
+    );
+  }
+
+  // Non-founder members of a private group load each Juz via allowed point-gets
+  let cancelled = false;
+  const loadPrivateAssignments = async () => {
+    try {
+      const snaps = await Promise.all(
+        Array.from({ length: 30 }, (_, idx) =>
+          getDoc(doc(db, 'groups', groupId, 'assignments', padJuzId(idx + 1)))
+        )
+      );
+      if (cancelled) return;
+      const items: CloudJuzAssignment[] = snaps
+        .filter((s) => s.exists())
+        .map((s) => {
+          const data = s.data()!;
+          return {
+            juz: Number(data.juz || 1),
+            assignee: String(data.assignee || ''),
+            assigneeUid: String(data.assigneeUid || ''),
+            completed: Boolean(data.completed),
+          };
+        })
+        .sort((a, b) => a.juz - b.juz);
       onData(items);
-    },
-    (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+    } catch (error) {
+      if (cancelled) return;
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
     }
-  );
+  };
+
+  loadPrivateAssignments();
+  const intervalId = window.setInterval(loadPrivateAssignments, 12000);
+  return () => {
+    cancelled = true;
+    window.clearInterval(intervalId);
+  };
 }
 
 export function subscribeGroupNotifications(
@@ -327,7 +469,11 @@ export function subscribeGroupNotifications(
       onData(items);
     },
     (error) => {
-      handleFirestoreError(error, OperationType.LIST, path);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // already logged by handleFirestoreError
+      }
     }
   );
 }
@@ -343,10 +489,10 @@ export async function createGroupInFirestore(params: {
   const groupId = `grp_${Date.now()}`;
   const defaultDisplay = user.displayName || user.email?.split('@')[0] || 'مؤسس المجموعة';
   const founderName = clampStr(defaultDisplay, 80, 'مؤسس المجموعة');
-  const uniqueNames = Array.from(
-    new Set(assignments.map((a) => clampStr(a.assignee, 80, 'متاح للحجز')))
-  ).slice(0, 30);
-  if (uniqueNames.length === 0) uniqueNames.push(founderName);
+  const participantNames = assignments
+    .map((a) => clampStr(a.assignee, 80, ''))
+    .filter((n) => n && n !== 'متاح للحجز' && n !== 'بانتظار الإسناد');
+  const uniqueNames = Array.from(new Set([founderName, ...participantNames])).slice(0, 30);
 
   const path = `groups/${groupId}`;
   try {
@@ -448,10 +594,11 @@ export async function toggleJuzInFirestore(params: {
   group: CloudGroupItem;
   juzNumber: number;
   assigneeName: string;
+  assigneeUid: string;
   nextCompleted: boolean;
   nextDoneCount: number;
 }): Promise<void> {
-  const { user, group, juzNumber, assigneeName, nextCompleted, nextDoneCount } = params;
+  const { user, group, juzNumber, assigneeName, assigneeUid, nextCompleted, nextDoneCount } = params;
   const assignId = padJuzId(juzNumber);
   const path = `groups/${group.id}/assignments/${assignId}`;
 
@@ -464,10 +611,22 @@ export async function toggleJuzInFirestore(params: {
       'مشارك'
     );
     const isFounder = group.founderId === user.uid;
+    const isUnclaimed =
+      !assigneeUid || assigneeName === 'متاح للحجز' || assigneeName === 'بانتظار الإسناد';
+    const isAlreadyMember = isFounder || group.memberIds.includes(user.uid);
+
+    if (!isAlreadyMember && group.privacy === 'public' && group.memberIds.length < 30) {
+      batch.set(doc(db, 'groups', group.id, 'members', user.uid), {
+        userId: user.uid,
+        founderId: group.founderId,
+        displayName: userDisplay,
+        role: 'member',
+        joinedAt: serverTimestamp(),
+      });
+    }
+
     batch.update(assignRef, {
-      ...(isFounder && (assigneeName === 'متاح للحجز' || assigneeName === 'بانتظار الإسناد')
-        ? { assignee: userDisplay }
-        : {}),
+      ...(isUnclaimed ? { assignee: userDisplay } : {}),
       assigneeUid: user.uid,
       completed: nextCompleted,
       updatedByUid: user.uid,
@@ -475,7 +634,19 @@ export async function toggleJuzInFirestore(params: {
     });
 
     const groupRef = doc(db, 'groups', group.id);
+    const nextMemberIds =
+      !isAlreadyMember && group.privacy === 'public' && group.memberIds.length < 30
+        ? Array.from(new Set([...group.memberIds, user.uid])).slice(0, 30)
+        : group.memberIds;
+    const nextMemberNames =
+      !isAlreadyMember && group.privacy === 'public'
+        ? Array.from(new Set([...group.memberNames, userDisplay])).slice(0, 30)
+        : group.memberNames;
+
     batch.update(groupRef, {
+      ...(nextMemberIds !== group.memberIds
+        ? { memberIds: nextMemberIds, memberNames: nextMemberNames }
+        : {}),
       completedParts: Math.max(0, Math.min(30, nextDoneCount)),
       updatedAt: serverTimestamp(),
     });
@@ -483,13 +654,13 @@ export async function toggleJuzInFirestore(params: {
     if (nextCompleted) {
       const notifId = `notif_${Date.now()}_${juzNumber}`;
       const notifRef = doc(db, 'groups', group.id, 'notifications', notifId);
-      const visible = Array.from(new Set([group.founderId, user.uid, ...group.memberIds])).slice(0, 30);
+      const visible = Array.from(new Set([group.founderId, user.uid, ...nextMemberIds])).slice(0, 30);
       batch.set(notifRef, {
         groupId: group.id,
         groupName: clampStr(group.name, 100),
         founderId: group.founderId,
         senderId: user.uid,
-        title: clampStr(`أتم ${assigneeName} الجزء ${juzNumber} ✅`, 120),
+        title: clampStr(`أتم ${isUnclaimed ? userDisplay : assigneeName} الجزء ${juzNumber} ✅`, 120),
         body: clampStr(
           `تم تسجيل «تم القراءة» للجزء ${juzNumber} (${nextDoneCount} / 30 مكتملاً).`,
           400

@@ -261,10 +261,24 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/groups/$(groupId));
     }
 
+    function groupDocAfter(groupId) {
+      return getAfter(/databases/$(database)/documents/groups/$(groupId));
+    }
+
+    function groupExistsAfter(groupId) {
+      return existsAfter(/databases/$(database)/documents/groups/$(groupId));
+    }
+
     function isGroupFounder(groupId) {
       return isSignedIn()
         && exists(/databases/$(database)/documents/groups/$(groupId))
         && groupDoc(groupId).data.founderId == request.auth.uid;
+    }
+
+    function isGroupFounderAfter(groupId) {
+      return isSignedIn()
+        && groupExistsAfter(groupId)
+        && groupDocAfter(groupId).data.founderId == request.auth.uid;
     }
 
     function isGroupMember(groupId) {
@@ -273,6 +287,15 @@ service cloud.firestore {
         && (
           groupDoc(groupId).data.founderId == request.auth.uid
           || exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+        );
+    }
+
+    function isGroupMemberAfter(groupId) {
+      return isSignedIn()
+        && groupExistsAfter(groupId)
+        && (
+          groupDocAfter(groupId).data.founderId == request.auth.uid
+          || existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
         );
     }
 
@@ -335,19 +358,25 @@ service cloud.firestore {
 
     // Khatma Groups
     match /groups/{groupId} {
-      allow get: if isSignedIn()
-        && isValidId(groupId)
+      allow get: if isValidId(groupId)
         && (
           existing().privacy == 'public'
-          || existing().founderId == request.auth.uid
-          || request.auth.uid in existing().memberIds
+          || (
+            isSignedIn()
+            && (
+              existing().founderId == request.auth.uid
+              || request.auth.uid in existing().memberIds
+            )
+          )
         );
 
-      allow list: if isSignedIn()
-        && (
-          resource.data.privacy == 'public'
-          || resource.data.founderId == request.auth.uid
-          || request.auth.uid in resource.data.memberIds
+      allow list: if resource.data.privacy == 'public'
+        || (
+          isSignedIn()
+          && (
+            resource.data.founderId == request.auth.uid
+            || request.auth.uid in resource.data.memberIds
+          )
         );
 
       allow create: if isVerifiedUser()
@@ -401,7 +430,7 @@ service cloud.firestore {
       match /members/{memberUid} {
         allow get: if isValidId(groupId)
           && isValidId(memberUid)
-          && (isGroupMember(groupId) || groupDoc(groupId).data.privacy == 'public');
+          && (groupDoc(groupId).data.privacy == 'public' || isGroupMember(groupId));
         allow list: if isSignedIn()
           && (resource.data.userId == request.auth.uid || resource.data.founderId == request.auth.uid);
 
@@ -411,11 +440,11 @@ service cloud.firestore {
           && memberUid == request.auth.uid
           && isValidGroupMember(incoming(), memberUid)
           && incoming().joinedAt == request.time
-          && exists(/databases/$(database)/documents/groups/$(groupId))
-          && incoming().founderId == groupDoc(groupId).data.founderId
+          && groupExistsAfter(groupId)
+          && incoming().founderId == groupDocAfter(groupId).data.founderId
           && (
-            (groupDoc(groupId).data.founderId == request.auth.uid && incoming().role == 'founder')
-            || (groupDoc(groupId).data.privacy == 'public' && incoming().role == 'member')
+            (groupDocAfter(groupId).data.founderId == request.auth.uid && incoming().role == 'founder')
+            || (groupDocAfter(groupId).data.privacy == 'public' && incoming().role == 'member')
           );
 
         allow update: if false;
@@ -429,12 +458,14 @@ service cloud.firestore {
       match /assignments/{assignmentId} {
         allow get: if isValidId(groupId)
           && isValidId(assignmentId)
-          && (isGroupMember(groupId) || groupDoc(groupId).data.privacy == 'public');
-        allow list: if isSignedIn()
-          && (
-            resource.data.founderId == request.auth.uid
-            || resource.data.assigneeUid == request.auth.uid
-            || resource.data.groupPrivacy == 'public'
+          && (groupDoc(groupId).data.privacy == 'public' || isGroupMember(groupId));
+        allow list: if resource.data.groupPrivacy == 'public'
+          || (
+            isSignedIn()
+            && (
+              resource.data.founderId == request.auth.uid
+              || resource.data.assigneeUid == request.auth.uid
+            )
           );
 
         allow create: if isVerifiedUser()
@@ -442,9 +473,9 @@ service cloud.firestore {
           && isValidId(assignmentId)
           && isValidJuzAssignment(incoming(), groupId)
           && incoming().updatedAt == request.time
-          && isGroupFounder(groupId)
-          && incoming().founderId == groupDoc(groupId).data.founderId
-          && incoming().groupPrivacy == groupDoc(groupId).data.privacy;
+          && isGroupFounderAfter(groupId)
+          && incoming().founderId == groupDocAfter(groupId).data.founderId
+          && incoming().groupPrivacy == groupDocAfter(groupId).data.privacy;
 
         allow update: if isVerifiedUser()
           && isValidId(groupId)
@@ -467,11 +498,14 @@ service cloud.firestore {
                 'updatedAt'
               ])
             )
-            // Action: Member completes or claims their Juz assignment
+            // Action: Member completes or claims an unclaimed/own Juz assignment
             || (
-              isGroupMember(groupId)
+              isGroupMemberAfter(groupId)
               && (existing().assigneeUid == request.auth.uid || existing().assigneeUid == '')
+              && incoming().assigneeUid == request.auth.uid
+              && (existing().assigneeUid == '' || incoming().assignee == existing().assignee)
               && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignee',
                 'assigneeUid',
                 'completed',
                 'updatedByUid',
@@ -505,9 +539,9 @@ service cloud.firestore {
           && isValidId(notifId)
           && isValidGroupNotification(incoming(), groupId)
           && incoming().createdAt == request.time
-          && exists(/databases/$(database)/documents/groups/$(groupId))
-          && incoming().founderId == groupDoc(groupId).data.founderId
-          && (isGroupFounder(groupId) || isGroupMember(groupId));
+          && groupExistsAfter(groupId)
+          && incoming().founderId == groupDocAfter(groupId).data.founderId
+          && (isGroupFounderAfter(groupId) || isGroupMemberAfter(groupId));
 
         allow update: if isVerifiedUser()
           && isValidId(groupId)

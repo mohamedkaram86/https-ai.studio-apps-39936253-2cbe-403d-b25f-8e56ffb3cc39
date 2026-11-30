@@ -387,7 +387,8 @@ export default function App() {
         standalone
         firebaseUser={firebaseUser}
         onGoogleSignIn={async () => {
-          await signInWithGoogle();
+          const cred = await signInWithGoogle();
+          return cred?.user ?? auth.currentUser;
         }}
         onFirebaseSignOut={async () => {
           await signOutUser();

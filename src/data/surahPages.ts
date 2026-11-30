@@ -1,4 +1,3 @@
-export const MUSHAF_PDF_URL = '/assets/aistudio/quran-karim_073981fc.pdf';
 export const TOTAL_MUSHAF_PAGES = 569;
 
 export interface SurahEntry {

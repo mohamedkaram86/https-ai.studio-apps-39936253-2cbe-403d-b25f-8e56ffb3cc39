@@ -22,6 +22,7 @@ import {
   LogOut,
   Maximize2,
   MessageSquareText,
+  Minimize2,
   Monitor,
   Moon,
   Plus,
@@ -35,7 +36,6 @@ import {
   X,
 } from 'lucide-react';
 import { ThemeMode, useTheme } from '../hooks/useTheme';
-import { MushafPdfPage } from './MushafPdfPage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InteractiveMushafReader } from './InteractiveMushafReader';
 import {
@@ -71,6 +71,7 @@ import {
 } from '../data/whatsappKhatma';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
+  CloudGroupItem,
   createGroupInFirestore,
   joinPublicGroupInFirestore,
   markNotificationReadInFirestore,
@@ -78,6 +79,8 @@ import {
   sendGroupNotificationInFirestore,
   subscribeGroupAssignments,
   subscribeGroupNotifications,
+  subscribePublicGroups,
+  subscribeSingleGroup,
   subscribeUserGroups,
   subscribeUserPrivateSettings,
   toggleJuzInFirestore,
@@ -163,7 +166,7 @@ interface KhatmaPhonePreviewProps {
   prayerProps: PhonePrayerProps;
   standalone?: boolean;
   firebaseUser?: FirebaseUser | null;
-  onGoogleSignIn?: () => Promise<void>;
+  onGoogleSignIn?: () => Promise<FirebaseUser | null | void>;
   onFirebaseSignOut?: () => Promise<void>;
 }
 
@@ -189,11 +192,24 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const signedIn = standalone && firebaseUser !== undefined ? Boolean(firebaseUser) : localSignedIn;
   const currentUserDisplayName =
     firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'مستخدم ختمة';
-  const [cloudGroups, setCloudGroups] = useState<GroupItem[]>([]);
+  const [publicCloudGroups, setPublicCloudGroups] = useState<GroupItem[]>([]);
+  const [userCloudGroups, setUserCloudGroups] = useState<GroupItem[]>([]);
+  const [inviteCloudGroup, setInviteCloudGroup] = useState<GroupItem | null>(null);
+  const cloudGroups = React.useMemo(() => {
+    const map = new Map<string, GroupItem>();
+    for (const g of userCloudGroups) map.set(g.id, g);
+    for (const g of publicCloudGroups) {
+      if (!map.has(g.id)) map.set(g.id, g);
+    }
+    if (inviteCloudGroup && !map.has(inviteCloudGroup.id)) {
+      map.set(inviteCloudGroup.id, inviteCloudGroup);
+    }
+    return Array.from(map.values());
+  }, [userCloudGroups, publicCloudGroups, inviteCloudGroup]);
   const [cloudAssignments, setCloudAssignments] = useState<Record<string, GroupAssignmentItem[]>>({});
   const [cloudNotifications, setCloudNotifications] = useState<GroupNotification[]>([]);
   const [showPrayerSheet, setShowPrayerSheet] = useState(false);
-  const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir' | 'pdf'>('electronic');
+  const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir'>('electronic');
   const [quranPage, setQuranPage] = useState(1);
   const [reciterId, setReciterId] = useState(QURAN_RECITERS[0].id);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -230,6 +246,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [newGroupFreq, setNewGroupFreq] = useState<GroupItem['frequency']>('weekly');
   const [newGroupPrivacy, setNewGroupPrivacy] = useState<GroupItem['privacy']>('public');
   const [formError, setFormError] = useState<string | null>(null);
+  const [creatingGroup, setCreatingGroup] = useState(false);
+  const [guestAuthPromptJuz, setGuestAuthPromptJuz] = useState<number | null>(null);
 
   // Profile & Notification state
   const [notifEnabled, setNotifEnabled] = useState(true);
@@ -255,17 +273,20 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }, 2800);
   };
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (): Promise<FirebaseUser | null> => {
     if (!standalone || !onGoogleSignIn) {
       setLocalSignedIn(true);
+      setGuestAuthPromptJuz(null);
       notify('تم تسجيل الدخول بنجاح');
-      return;
+      return null;
     }
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await onGoogleSignIn();
+      const signedInUser = await onGoogleSignIn();
+      setGuestAuthPromptJuz(null);
       notify('تم تسجيل الدخول بحساب Google بنجاح');
+      return signedInUser ?? firebaseUser ?? null;
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
@@ -281,6 +302,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       }
       setAuthError(msg);
       notify(msg);
+      return null;
     } finally {
       setAuthBusy(false);
     }
@@ -305,11 +327,39 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }
   }, []);
 
-  // Subscribe to Firebase Firestore when authenticated
+  const mapCloudGroup = (g: CloudGroupItem): GroupItem => ({
+    id: g.id,
+    name: g.name,
+    founderName: g.founderName,
+    founderId: g.founderId,
+    frequency: g.frequency,
+    privacy: g.privacy,
+    members: g.memberNames,
+    memberIds: g.memberIds,
+    assignments: Array.from({ length: 30 }, (_, idx) => ({
+      juz: idx + 1,
+      assignee: 'جاري التحميل...',
+      assigneeUid: '',
+      completed: idx < g.completedParts,
+    })),
+    isCloud: true,
+  });
+
+  // Always subscribe to public available Khatma groups so visitors without sign-in can browse & enter them
+  useEffect(() => {
+    if (!standalone) return;
+    const unsubPublic = subscribePublicGroups((list) => {
+      setPublicCloudGroups(list.map(mapCloudGroup));
+    });
+    return () => {
+      unsubPublic();
+    };
+  }, [standalone]);
+
+  // Subscribe to Firebase user settings & private/joined groups when authenticated
   useEffect(() => {
     if (!firebaseUser) {
-      setCloudGroups([]);
-      setCloudAssignments({});
+      setUserCloudGroups([]);
       setCloudNotifications([]);
       setBookmarks([]);
       setPagesReadSession(0);
@@ -329,20 +379,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     });
 
     const unsubGroups = subscribeUserGroups(firebaseUser.uid, (list) => {
-      setCloudGroups(
-        list.map((g) => ({
-          id: g.id,
-          name: g.name,
-          founderName: g.founderName,
-          founderId: g.founderId,
-          frequency: g.frequency,
-          privacy: g.privacy,
-          members: g.memberNames,
-          memberIds: g.memberIds,
-          assignments: [],
-          isCloud: true,
-        }))
-      );
+      setUserCloudGroups(list.map(mapCloudGroup));
     });
 
     return () => {
@@ -351,41 +388,63 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     };
   }, [firebaseUser]);
 
-  // Subscribe to active cloud group assignments & notifications
-  const activeCloudGroupId =
-    groupSubView.type === 'detail' &&
-    cloudGroups.some((g) => g.id === groupSubView.groupId)
-      ? groupSubView.groupId
+  // Subscribe directly to a deep-linked or newly opened cloud group (even if not signed in yet)
+  const detailGroupId = groupSubView.type === 'detail' ? groupSubView.groupId : null;
+  useEffect(() => {
+    if (!standalone || !detailGroupId || !detailGroupId.startsWith('grp_')) {
+      setInviteCloudGroup(null);
+      return;
+    }
+    const unsubSingle = subscribeSingleGroup(detailGroupId, (g) => {
+      setInviteCloudGroup(g ? mapCloudGroup(g) : null);
+    });
+    return () => {
+      unsubSingle();
+    };
+  }, [standalone, detailGroupId]);
+
+  // Subscribe to active cloud group assignments (even without login for public groups) & notifications (when signed in)
+  const activeCloudGroup =
+    groupSubView.type === 'detail'
+      ? cloudGroups.find((g) => g.id === groupSubView.groupId) || null
       : null;
 
   useEffect(() => {
-    if (!firebaseUser || !activeCloudGroupId) return;
+    if (!activeCloudGroup) return;
+    const isPublic = activeCloudGroup.privacy === 'public';
+    if (!isPublic && !firebaseUser) return;
 
-    const unsubAssign = subscribeGroupAssignments(activeCloudGroupId, (items) => {
-      setCloudAssignments((prev) => ({
-        ...prev,
-        [activeCloudGroupId]: items.map((i) => ({
-          juz: i.juz,
-          assignee: i.assignee,
-          assigneeUid: i.assigneeUid,
-          completed: i.completed,
-        })),
-      }));
-    });
-
-    const unsubNotif = subscribeGroupNotifications(
-      activeCloudGroupId,
-      firebaseUser.uid,
+    const unsubAssign = subscribeGroupAssignments(
+      activeCloudGroup.id,
+      {
+        isPublic,
+        founderId: activeCloudGroup.founderId,
+        currentUid: firebaseUser?.uid,
+      },
       (items) => {
-        setCloudNotifications(items);
+        setCloudAssignments((prev) => ({
+          ...prev,
+          [activeCloudGroup.id]: items.map((i) => ({
+            juz: i.juz,
+            assignee: i.assignee,
+            assigneeUid: i.assigneeUid,
+            completed: i.completed,
+          })),
+        }));
       }
     );
+
+    const unsubNotif = firebaseUser
+      ? subscribeGroupNotifications(activeCloudGroup.id, firebaseUser.uid, (items) => {
+          setCloudNotifications(items);
+        })
+      : () => {};
 
     return () => {
       unsubAssign();
       unsubNotif();
     };
-  }, [firebaseUser, activeCloudGroupId]);
+  }, [firebaseUser, activeCloudGroup?.id, activeCloudGroup?.privacy, activeCloudGroup?.founderId]);
 
   const allNotifications = React.useMemo(
     () => [...cloudNotifications, ...notifications],
@@ -549,95 +608,119 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       return;
     }
 
-    if (!signedIn) {
-      setFormError('يرجى تسجيل الدخول بحساب Google أولاً لإنشاء المجموعة وحفظها في Firebase.');
-      return;
-    }
-
     if (createMode === 'whatsapp') {
       if (!whatsappInput.trim()) {
         setFormError('يرجى لصق رسالة الختمة من واتساب أولاً.');
         return;
       }
-      const parsed = parseWhatsAppKhatmaText(whatsappInput);
-      if (parsed.matchedCount === 0) {
+      const parsedCheck = parseWhatsAppKhatmaText(whatsappInput);
+      if (parsedCheck.matchedCount === 0) {
         setFormError('لم يتم العثور على أسطر مرقّمة من 1 إلى 30 في الرسالة.');
         return;
       }
-      const groupName = newGroupName.trim() || parsed.title;
-      if (firebaseUser) {
-        const cloudId = await createGroupInFirestore({
-          user: firebaseUser,
-          name: groupName,
-          frequency: parsed.frequency,
-          privacy: newGroupPrivacy,
-          assignments: parsed.assignments,
-        });
-        setWhatsappInput('');
-        setNewGroupName('');
-        setDetailLayout('list');
-        setGroupSubView({ type: 'detail', groupId: cloudId });
-        notify(`تم حفظ المجموعة في Firebase واستيراد ${parsed.matchedCount} جزءاً`);
-        return;
-      }
-      const newId = `grp_${Date.now()}`;
-      const uniqueMembers = Array.from(
-        new Set(parsed.assignments.map((a) => a.assignee))
-      );
-      const created: GroupItem = {
-        id: newId,
-        name: groupName,
-        founderName: currentUserDisplayName,
-        frequency: parsed.frequency,
-        privacy: newGroupPrivacy,
-        members: uniqueMembers,
-        assignments: parsed.assignments,
-      };
-      setLocalGroups((prev) => [created, ...prev]);
-      setWhatsappInput('');
-      setNewGroupName('');
-      setDetailLayout('list');
-      setGroupSubView({ type: 'detail', groupId: newId });
-      notify(`تم استيراد ${parsed.matchedCount} جزءاً من رسالة واتساب`);
-      return;
-    }
-
-    if (!newGroupName.trim()) {
+    } else if (!newGroupName.trim()) {
       setFormError('يرجى إدخال اسم للمجموعة.');
       return;
     }
 
-    const founderDisplay = currentUserDisplayName;
-    const initialAssign = buildOpenAssignments(founderDisplay, firebaseUser?.uid || 'local_user');
-
-    if (firebaseUser) {
-      const cloudId = await createGroupInFirestore({
-        user: firebaseUser,
-        name: newGroupName.trim(),
-        frequency: newGroupFreq,
-        privacy: newGroupPrivacy,
-        assignments: initialAssign,
-      });
-      setNewGroupName('');
-      setGroupSubView({ type: 'detail', groupId: cloudId });
-      notify(`تم إنشاء «${newGroupName.trim()}» وحفظها على Firebase`);
-      return;
+    let activeUser = firebaseUser ?? null;
+    if (standalone && !activeUser) {
+      activeUser = await handleGoogleLogin();
+      if (!activeUser) {
+        setFormError(
+          'يرجى إتمام تسجيل الدخول بحساب Google لحفظ الختمة على Firebase وإتاحتها للمشاركين.'
+        );
+        return;
+      }
     }
 
-    const newId = `grp_${Date.now()}`;
-    const created: GroupItem = {
-      id: newId,
-      name: newGroupName.trim(),
-      founderName: founderDisplay,
-      frequency: newGroupFreq,
-      privacy: newGroupPrivacy,
-      members: [founderDisplay],
-      assignments: initialAssign,
-    };
-    setLocalGroups((prev) => [created, ...prev]);
-    setNewGroupName('');
-    setGroupSubView({ type: 'detail', groupId: newId });
-    notify(`تم إنشاء «${created.name}» وتجهيز الأجزاء الثلاثين للحجز`);
+    setCreatingGroup(true);
+    try {
+      if (createMode === 'whatsapp') {
+        const parsed = parseWhatsAppKhatmaText(whatsappInput);
+        const groupName = newGroupName.trim() || parsed.title;
+        if (activeUser) {
+          const cloudId = await createGroupInFirestore({
+            user: activeUser,
+            name: groupName,
+            frequency: parsed.frequency,
+            privacy: newGroupPrivacy,
+            assignments: parsed.assignments,
+          });
+          setWhatsappInput('');
+          setNewGroupName('');
+          setDetailLayout('list');
+          setGroupSubView({ type: 'detail', groupId: cloudId });
+          notify(`تم حفظ المجموعة في Firebase واستيراد ${parsed.matchedCount} جزءاً`);
+          return;
+        }
+        const newId = `grp_${Date.now()}`;
+        const uniqueMembers = Array.from(
+          new Set(parsed.assignments.map((a) => a.assignee))
+        );
+        const created: GroupItem = {
+          id: newId,
+          name: groupName,
+          founderName: currentUserDisplayName,
+          frequency: parsed.frequency,
+          privacy: newGroupPrivacy,
+          members: uniqueMembers,
+          assignments: parsed.assignments,
+        };
+        setLocalGroups((prev) => [created, ...prev]);
+        setWhatsappInput('');
+        setNewGroupName('');
+        setDetailLayout('list');
+        setGroupSubView({ type: 'detail', groupId: newId });
+        notify(`تم استيراد ${parsed.matchedCount} جزءاً من رسالة واتساب`);
+        return;
+      }
+
+      const founderDisplay =
+        activeUser?.displayName || activeUser?.email?.split('@')[0] || currentUserDisplayName;
+      const initialAssign = buildOpenAssignments(founderDisplay, activeUser?.uid || 'local_user');
+
+      if (activeUser) {
+        const cloudId = await createGroupInFirestore({
+          user: activeUser,
+          name: newGroupName.trim(),
+          frequency: newGroupFreq,
+          privacy: newGroupPrivacy,
+          assignments: initialAssign,
+        });
+        setNewGroupName('');
+        setGroupSubView({ type: 'detail', groupId: cloudId });
+        notify(`تم إنشاء الختمة وحفظها على Firebase`);
+        return;
+      }
+
+      const newId = `grp_${Date.now()}`;
+      const created: GroupItem = {
+        id: newId,
+        name: newGroupName.trim(),
+        founderName: founderDisplay,
+        frequency: newGroupFreq,
+        privacy: newGroupPrivacy,
+        members: [founderDisplay],
+        assignments: initialAssign,
+      };
+      setLocalGroups((prev) => [created, ...prev]);
+      setNewGroupName('');
+      setGroupSubView({ type: 'detail', groupId: newId });
+      notify(`تم إنشاء «${created.name}» وتجهيز الأجزاء الثلاثين للحجز`);
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      let friendly = 'تعذر إنشاء الختمة في قاعدة البيانات، حاول مرة أخرى.';
+      if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
+        friendly = 'تم رفض حفظ المجموعة بسبب صلاحيات Firebase. تأكد من تسجيل الدخول بحساب Google موثّق.';
+      } else if (rawMsg.includes('offline') || rawMsg.includes('network')) {
+        friendly = 'تعذر الاتصال بـ Firebase، تحقق من اتصال الإنترنت وأعد المحاولة.';
+      }
+      setFormError(friendly);
+      notify(friendly);
+    } finally {
+      setCreatingGroup(false);
+    }
   };
 
   const handleToggleJuz = async (groupId: string, juzNumber: number) => {
@@ -645,14 +728,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     const targetItem = targetGroup?.assignments.find((a) => a.juz === juzNumber);
     if (!targetGroup || !targetItem) return;
 
-    const isFounder = Boolean(firebaseUser && targetGroup.founderId === firebaseUser.uid);
-    const isUnclaimed = !targetItem.assigneeUid && (targetItem.assignee === 'متاح للحجز' || targetItem.assignee === 'بانتظار الإسناد');
-    const canModify =
-      isFounder ||
-      isCurrentUserAssignee(targetItem) ||
-      isUnclaimed;
+    if (targetGroup.isCloud && !firebaseUser) {
+      setGuestAuthPromptJuz(juzNumber);
+      return;
+    }
 
-    if (!canModify && !targetGroup.isCloud) {
+    const isFounder = Boolean(firebaseUser && targetGroup.founderId === firebaseUser.uid);
+    const isUnclaimed =
+      !targetItem.assigneeUid &&
+      (targetItem.assignee === 'متاح للحجز' || targetItem.assignee === 'بانتظار الإسناد');
+    const canModify = isFounder || isCurrentUserAssignee(targetItem) || isUnclaimed;
+
+    if (!canModify) {
       notify(`الجزء ${juzNumber} مسند إلى ${targetItem.assignee}`);
       return;
     }
@@ -674,30 +761,35 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     const nextDoneCount = nextAssignments.filter((a) => a.completed).length;
 
     if (targetGroup.isCloud && firebaseUser) {
-      await toggleJuzInFirestore({
-        user: firebaseUser,
-        group: {
-          id: targetGroup.id,
-          name: targetGroup.name,
-          founderId: targetGroup.founderId || firebaseUser.uid,
-          founderName: targetGroup.founderName,
-          frequency: targetGroup.frequency,
-          privacy: targetGroup.privacy,
-          memberIds: targetGroup.memberIds || [firebaseUser.uid],
-          memberNames: targetGroup.members,
-          completedParts: nextDoneCount,
-          totalParts: 30,
-        },
-        juzNumber,
-        assigneeName: isUnclaimed ? currentUserDisplayName : targetItem.assignee,
-        nextCompleted: becomingCompleted,
-        nextDoneCount,
-      });
-      notify(
-        becomingCompleted
-          ? `تم تسجيل الجزء ${juzNumber} في Firebase وإشعار المؤسس (${targetGroup.founderName})`
-          : `تم تحديث حالة الجزء ${juzNumber}`
-      );
+      try {
+        await toggleJuzInFirestore({
+          user: firebaseUser,
+          group: {
+            id: targetGroup.id,
+            name: targetGroup.name,
+            founderId: targetGroup.founderId || firebaseUser.uid,
+            founderName: targetGroup.founderName,
+            frequency: targetGroup.frequency,
+            privacy: targetGroup.privacy,
+            memberIds: targetGroup.memberIds || [firebaseUser.uid],
+            memberNames: targetGroup.members,
+            completedParts: nextDoneCount,
+            totalParts: 30,
+          },
+          juzNumber,
+          assigneeName: isUnclaimed ? currentUserDisplayName : targetItem.assignee,
+          assigneeUid: targetItem.assigneeUid || '',
+          nextCompleted: becomingCompleted,
+          nextDoneCount,
+        });
+        notify(
+          becomingCompleted
+            ? `تم تسجيل الجزء ${juzNumber} في Firebase وإشعار المؤسس (${targetGroup.founderName})`
+            : `تم تحديث حالة الجزء ${juzNumber}`
+        );
+      } catch {
+        notify('تعذر تحديث حالة الجزء، تأكد من الاتصال وحاول مجدداً.');
+      }
       return;
     }
 
@@ -758,15 +850,17 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
   const handleOpenJuzInMushaf = (juzNumber: number) => {
     const startPage = getStartPageForJuz(juzNumber);
-    setQuranViewMode('pdf');
+    const targetSurah = getSurahForPage(startPage);
+    setQuranViewMode('electronic');
     setQuranPage(startPage);
+    onChangeSurahAyah(targetSurah.number, 1);
     onTabChange('quran');
-    notify(`تم فتح الجزء ${juzNumber} (صفحة ${startPage}) في المصحف`);
+    notify(`تم فتح الجزء ${juzNumber} · سورة ${targetSurah.name} في المصحف`);
   };
 
   const activeGroup =
     groupSubView.type === 'detail'
-      ? groups.find((g) => g.id === groupSubView.groupId) || groups[0]
+      ? groups.find((g) => g.id === groupSubView.groupId) || null
       : null;
 
   const isBookmarked = bookmarks.includes(quranPage);
@@ -1078,31 +1172,30 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
           {/* TAB 2: QURAN */}
           {activeTab === 'quran' && (
-            <div className="flex flex-col min-h-full">
+            <div className="flex flex-col h-full min-h-0">
               {/* AppBar */}
-              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 flex items-center justify-between shrink-0 border-b border-transparent dark:border-[#1E2B25]">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-transparent dark:border-[#1E2B25]">
                 <div className="min-w-0">
                   <h3 className="font-bold text-base leading-tight">المصحف الشريف</h3>
                   {!isOriginal && (
                     <p className="text-[11px] text-[#D9B96E] truncate">
-                      {quranViewMode === 'pdf'
-                        ? `سورة ${activeSurah.name} · ص ${quranPage} / ${TOTAL_MUSHAF_PAGES}`
-                        : quranViewMode === 'tafsir'
+                      {quranViewMode === 'tafsir'
                         ? `تفسير وخواطر سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`
                         : `سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name} · آية ${activeAyah}`}
                     </p>
                   )}
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   {!isOriginal && (
                     <button
                       type="button"
                       onClick={() => setIsExpandedReader(true)}
-                      className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
-                      title="تكبير المصحف"
-                      aria-label="تكبير المصحف"
+                      className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-full bg-white/15 hover:bg-white/25 text-xs font-bold text-white cursor-pointer"
+                      title="تكبير المصحف بملء الشاشة"
+                      aria-label="تكبير المصحف بملء الشاشة"
                     >
-                      <Maximize2 className="w-4 h-4" />
+                      <Maximize2 className="w-3.5 h-3.5 text-[#D9B96E]" />
+                      <span>تكبير</span>
                     </button>
                   )}
                   <button
@@ -1121,52 +1214,40 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+              <div className="p-2.5 flex-1 min-h-0 flex flex-col gap-2">
                 {/* Segmented control */}
-                <div className="grid grid-cols-3 bg-[#ECE9DF] dark:bg-[#15201B] p-1 rounded-full shrink-0 gap-0.5 border border-transparent dark:border-[#24352D]">
+                <div className="grid grid-cols-2 bg-[#ECE9DF] dark:bg-[#15201B] p-1 rounded-full shrink-0 gap-1 border border-transparent dark:border-[#24352D]">
                   <button
                     type="button"
                     onClick={() => setQuranViewMode('electronic')}
-                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`py-1.5 px-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                       quranViewMode === 'electronic'
                         ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
                         : 'text-[#4B5852] dark:text-[#9CB0A6]'
                     }`}
                   >
-                    <FileText className="w-3 h-3 shrink-0" />
-                    <span>المصحف</span>
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>المصحف الإلكتروني</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setQuranViewMode('tafsir')}
-                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`py-1.5 px-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                       quranViewMode === 'tafsir'
                         ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
                         : 'text-[#4B5852] dark:text-[#9CB0A6]'
                     }`}
                   >
-                    <BookOpenText className="w-3 h-3 shrink-0" />
+                    <BookOpenText className="w-3.5 h-3.5 shrink-0" />
                     <span>التفسير والشعراوي</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setQuranViewMode('pdf')}
-                    className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                      quranViewMode === 'pdf'
-                        ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
-                        : 'text-[#4B5852] dark:text-[#9CB0A6]'
-                    }`}
-                  >
-                    <BookOpen className="w-3 h-3 shrink-0" />
-                    <span>PDF</span>
                   </button>
                 </div>
 
-                {/* Surah & Page Jump Bar (Enhanced mode, Electronic & PDF) */}
+                {/* Surah Jump Bar */}
                 {!isOriginal && quranViewMode !== 'tafsir' && (
                   <div className="flex items-center gap-2 shrink-0">
                     <select
-                      value={quranViewMode === 'pdf' ? activeSurah.number : surahNumber}
+                      value={surahNumber}
                       onChange={(e) => {
                         const surahNum = Number(e.target.value);
                         handleSelectSurah(surahNum, false);
@@ -1180,46 +1261,19 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         </option>
                       ))}
                     </select>
-                    {quranViewMode === 'pdf' && (
-                      <div className="flex items-center gap-1 bg-white dark:bg-[#15201B] border border-[#DCD7C9] dark:border-[#24352D] rounded-xl px-2 py-1 shrink-0">
-                        <span className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6]">ص</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={TOTAL_MUSHAF_PAGES}
-                          value={quranPage}
-                          onChange={(e) => {
-                            const v = parseInt(e.target.value, 10);
-                            if (!Number.isNaN(v)) {
-                              jumpToPage(v, false);
-                            }
-                          }}
-                          aria-label="رقم الصفحة"
-                          className="w-11 text-center text-xs font-bold tabular-nums text-[#123D30] dark:text-[#E5C97B] bg-transparent focus:outline-none"
-                        />
-                      </div>
-                    )}
                   </div>
                 )}
 
                 {/* Reading Surface */}
-                <div className="flex-1 bg-[#FFFCF4] dark:bg-[#111A16] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl p-2 flex flex-col items-center justify-center text-center min-h-[380px]">
-                  {quranViewMode === 'pdf' ? (
-                    isOriginal ? (
-                      <div className="space-y-2.5 p-3">
-                        <div className="w-12 h-12 rounded-full bg-[#123D30]/8 dark:bg-white/10 mx-auto flex items-center justify-center text-[#123D30] dark:text-[#D9B96E]">
-                          <BookOpen className="w-6 h-6" />
-                        </div>
-                        <p className="text-sm font-semibold text-[#17201C] dark:text-[#F1EDE2]">
-                          لم تتم إضافة صور صفحات المصحف بعد
-                        </p>
-                        <p className="text-xs text-black/55 dark:text-[#9CB0A6] tabular-nums">صفحة {quranPage} من 604</p>
-                      </div>
-                    ) : (
-                      <MushafPdfPage page={quranPage} className="min-h-[360px]" />
-                    )
-                  ) : isOriginal ? (
-                    <div className="space-y-3 p-4">
+                <div
+                  className={`flex-1 min-h-0 bg-[#FFFCF4] dark:bg-[#111A16] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl p-2 flex flex-col ${
+                    isOriginal || quranViewMode === 'tafsir'
+                      ? 'overflow-y-auto thin-scroll items-center justify-start text-center'
+                      : 'overflow-hidden'
+                  }`}
+                >
+                  {isOriginal ? (
+                    <div className="space-y-3 p-4 my-auto">
                       <p className="text-base font-bold text-[#123D30] dark:text-[#D9B96E]">المصحف النصي</p>
                       <p className="text-sm leading-loose text-[#17201C] dark:text-[#F1EDE2]">
                         سيظهر هنا النص العثماني المعتمد بعد إضافة حزمة القرآن المراجعة.
@@ -1256,37 +1310,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       playbackRate={playbackRate}
                       onCycleRate={handleCyclePlaybackRate}
                       onOpenTafsir={() => setQuranViewMode('tafsir')}
+                      onExpandScreen={() => setIsExpandedReader(true)}
                       compact
                     />
                   )}
                 </div>
 
                 {/* Pagination */}
-                {quranViewMode === 'pdf' ? (
-                  <div className="flex items-center justify-between px-2 py-0.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={quranPage <= 1}
-                      onClick={() => jumpToPage(quranPage - 1)}
-                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] disabled:opacity-30 flex items-center justify-center cursor-pointer"
-                      aria-label="الصفحة السابقة"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                    <span className="text-xs font-semibold tabular-nums text-[#17201C] dark:text-[#F1EDE2]">
-                      صفحة {quranPage} من {maxPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={quranPage >= maxPages}
-                      onClick={() => jumpToPage(quranPage + 1)}
-                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] disabled:opacity-30 flex items-center justify-center cursor-pointer"
-                      aria-label="الصفحة التالية"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </button>
-                  </div>
-                ) : quranViewMode === 'electronic' && !isOriginal ? (
+                {quranViewMode === 'electronic' && !isOriginal && (
                   <div className="flex items-center justify-between px-2 py-0.5 shrink-0">
                     <button
                       type="button"
@@ -1310,7 +1341,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       <ChevronLeft className="w-4 h-4" />
                     </button>
                   </div>
-                ) : null}
+                )}
               </div>
             </div>
           )}
@@ -1350,55 +1381,50 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       اجتمعوا على قراءة القرآن الكريم
                     </h4>
                     <p className="text-xs text-black/60 dark:text-[#9CB0A6] mt-1">
-                      أنشئ مجموعة للعائلة أو الأصدقاء ووزّع الأجزاء بسهولة.
+                      تصفّح الختمات المتاحة وادخل فيها، أو أنشئ ختمة للعائلة والأصدقاء.
                     </p>
                   </div>
 
-                  {!signedIn ? (
-                    <div className="bg-white dark:bg-[#15201B] rounded-[20px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center space-y-3">
-                      <div className="w-12 h-12 mx-auto rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center">
-                        <Users className="w-6 h-6" />
-                      </div>
-                      <div className="space-y-1">
-                        <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
-                          سجّل الدخول لعرض وإنشاء ختماتك
-                        </p>
-                        <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
-                          تُحفظ مجموعات الختمة والأجزاء والأسماء بشكل خاص وآمن على حسابك في Google وFirebase.
-                        </p>
+                  {!signedIn && (
+                    <div className="bg-[#FAF6EC] dark:bg-[#1A2620] rounded-[18px] border border-[#D9B96E] dark:border-[#3B3422] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <p className="font-bold text-xs text-[#123D30] dark:text-[#E5C97B]">
+                            متاح للجميع · يمكنك الدخول لأي ختمة عامة
+                          </p>
+                          <p className="text-[11px] text-[#4B5852] dark:text-[#9CB0A6] mt-0.5 leading-relaxed">
+                            سجّل بحساب Google لحجز الأجزاء باسمك وإنشاء ختمات جديدة.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={handleGoogleLogin}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-[11px] font-bold shrink-0 hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                          <span>{authBusy ? 'جاري الدخول...' : 'دخول Google'}</span>
+                        </button>
                       </div>
                       {authError && (
                         <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] bg-[#FEE2E2] dark:bg-[#3F1616] rounded-xl px-3 py-2 leading-relaxed">
                           {authError}
                         </p>
                       )}
-                      <button
-                        type="button"
-                        disabled={authBusy}
-                        onClick={handleGoogleLogin}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
-                      >
-                        <LogIn className="w-4 h-4" />
-                        <span>
-                          {authBusy
-                            ? 'جاري تسجيل الدخول...'
-                            : standalone && onGoogleSignIn
-                            ? 'تسجيل الدخول بحساب Google'
-                            : 'تسجيل الدخول'}
-                        </span>
-                      </button>
                     </div>
-                  ) : groups.length === 0 ? (
+                  )}
+
+                  {groups.length === 0 ? (
                     <div className="bg-white dark:bg-[#15201B] rounded-[20px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center space-y-3">
                       <div className="w-12 h-12 mx-auto rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center">
                         <Users className="w-6 h-6" />
                       </div>
                       <div className="space-y-1">
                         <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
-                          لا توجد مجموعات ختمة بعد
+                          لا توجد ختمات متاحة حالياً
                         </p>
                         <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
-                          ابدأ بإنشاء ختمة جديدة الآن وشارك رابط الدعوة مع عائلتك أو أصدقائك.
+                          ابدأ بإنشاء أول ختمة عامة الآن ليتمكن الجميع من رؤيتها والمشاركة فيها.
                         </p>
                       </div>
                       <button
@@ -1441,6 +1467,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                 {grp.name}
                               </p>
                               <p className="text-xs text-black/55 dark:text-[#9CB0A6]">
+                                {grp.privacy === 'public' ? 'عامة · متاحة للجميع' : 'خاصة'} ·{' '}
                                 {FREQUENCY_LABEL[grp.frequency]} ·{' '}
                                 <span className="tabular-nums">{grp.members.length} أعضاء</span>
                               </p>
@@ -1464,21 +1491,19 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
 
                   {/* Floating Action Button */}
-                  {signedIn && (
-                    <div className="sticky bottom-3 flex justify-end pt-2 pointer-events-none">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFormError(null);
-                          setGroupSubView({ type: 'create' });
-                        }}
-                        className="pointer-events-auto inline-flex items-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg hover:bg-[#0D3025] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>إنشاء ختمة</span>
-                      </button>
-                    </div>
-                  )}
+                  <div className="sticky bottom-3 flex justify-end pt-2 pointer-events-none">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormError(null);
+                        setGroupSubView({ type: 'create' });
+                      }}
+                      className="pointer-events-auto inline-flex items-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg hover:bg-[#0D3025] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>إنشاء ختمة</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1636,13 +1661,40 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-sm font-semibold py-3 rounded-full hover:bg-[#0E3127] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
+                    disabled={creatingGroup || authBusy}
+                    className="w-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-sm font-semibold py-3 rounded-full hover:bg-[#0E3127] dark:hover:bg-[#cca958] disabled:opacity-60 transition-colors cursor-pointer"
                   >
-                    {createMode === 'whatsapp' && !isOriginal
+                    {creatingGroup
+                      ? 'جاري إنشاء الختمة...'
+                      : !signedIn && standalone && onGoogleSignIn
+                      ? 'تسجيل الدخول وإنشاء الختمة'
+                      : createMode === 'whatsapp' && !isOriginal
                       ? 'تحويل الرسالة إلى ختمة تفاعلية'
                       : 'إنشاء المجموعة'}
                   </button>
                 </form>
+              )}
+
+              {/* Group Detail Loading / Not Found Fallback */}
+              {groupSubView.type === 'detail' && !activeGroup && (
+                <div className="p-6 text-center space-y-3">
+                  <div className="w-12 h-12 mx-auto rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center">
+                    <Users className="w-6 h-6" />
+                  </div>
+                  <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
+                    جاري تحميل بيانات الختمة...
+                  </p>
+                  <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
+                    إذا كانت هذه الختمة خاصة، يرجى تسجيل الدخول بحساب Google المصرّح له أو العودة لقائمة الختمات المتاحة.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setGroupSubView({ type: 'list' })}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold cursor-pointer"
+                  >
+                    <span>العودة للختمات المتاحة</span>
+                  </button>
+                </div>
               )}
 
               {/* Group Detail (30 Juz In-App Tracker + Push Notifications) */}
@@ -1672,28 +1724,37 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       ? 'تذكير للمتبقين في الختمة'
                       : 'تنبيه لجميع أعضاء المجموعة';
 
+                  if (activeGroup.isCloud && !firebaseUser) {
+                    setGuestAuthPromptJuz(singleItem?.juz || 1);
+                    return;
+                  }
+
                   if (activeGroup.isCloud && firebaseUser) {
-                    await sendGroupNotificationInFirestore({
-                      user: firebaseUser,
-                      group: {
-                        id: activeGroup.id,
-                        name: activeGroup.name,
-                        founderId: activeGroup.founderId || firebaseUser.uid,
-                        founderName: activeGroup.founderName,
-                        frequency: activeGroup.frequency,
-                        privacy: activeGroup.privacy,
-                        memberIds: activeGroup.memberIds || [firebaseUser.uid],
-                        memberNames: activeGroup.members,
-                        completedParts: doneCount,
-                        totalParts: 30,
-                      },
-                      title,
-                      body: trimmed,
-                      audienceLabel,
-                      targetJuz: singleItem?.juz || 0,
-                    });
-                    setShowSendNotifSheet(false);
-                    notify(`تم حفظ وإرسال الإشعار عبر Firebase إلى ${audienceLabel}`);
+                    try {
+                      await sendGroupNotificationInFirestore({
+                        user: firebaseUser,
+                        group: {
+                          id: activeGroup.id,
+                          name: activeGroup.name,
+                          founderId: activeGroup.founderId || firebaseUser.uid,
+                          founderName: activeGroup.founderName,
+                          frequency: activeGroup.frequency,
+                          privacy: activeGroup.privacy,
+                          memberIds: activeGroup.memberIds || [firebaseUser.uid],
+                          memberNames: activeGroup.members,
+                          completedParts: doneCount,
+                          totalParts: 30,
+                        },
+                        title,
+                        body: trimmed,
+                        audienceLabel,
+                        targetJuz: singleItem?.juz || 0,
+                      });
+                      setShowSendNotifSheet(false);
+                      notify(`تم حفظ وإرسال الإشعار عبر Firebase إلى ${audienceLabel}`);
+                    } catch {
+                      notify('تعذر إرسال الإشعار، تأكد من صلاحية العضوية والاتصال.');
+                    }
                     return;
                   }
 
@@ -1773,22 +1834,38 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         />
                       </div>
 
-                      {/* Primary In-App Notification Trigger */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setNotifTargetMode(pendingAssignments.length > 0 ? 'pending' : 'all');
-                          setShowSendNotifSheet(true);
-                        }}
-                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] dark:bg-[#1F4A3B] hover:bg-[#0D3025] dark:hover:bg-[#265B49] text-white text-xs font-bold transition-colors cursor-pointer"
-                      >
-                        <BellRing className="w-4 h-4 text-[#D9B96E] shrink-0" />
-                        <span>
-                          {pendingAssignments.length > 0
-                            ? `إرسال إشعار للمتبقين (${pendingAssignments.length})`
-                            : 'إرسال إشعار لجميع الأعضاء'}
-                        </span>
-                      </button>
+                      {/* Primary In-App Notification Trigger or Guest Sign-In Callout */}
+                      {signedIn ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNotifTargetMode(pendingAssignments.length > 0 ? 'pending' : 'all');
+                            setShowSendNotifSheet(true);
+                          }}
+                          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] dark:bg-[#1F4A3B] hover:bg-[#0D3025] dark:hover:bg-[#265B49] text-white text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <BellRing className="w-4 h-4 text-[#D9B96E] shrink-0" />
+                          <span>
+                            {pendingAssignments.length > 0
+                              ? `إرسال إشعار للمتبقين (${pendingAssignments.length})`
+                              : 'إرسال إشعار لجميع الأعضاء'}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={handleGoogleLogin}
+                          className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                        >
+                          <LogIn className="w-4 h-4 shrink-0" />
+                          <span>
+                            {authBusy
+                              ? 'جاري تسجيل الدخول...'
+                              : 'سجّل بحساب Google لحجز جزء وإتمام القراءة باسمك'}
+                          </span>
+                        </button>
+                      )}
 
                       {/* Sub-navigation: Parts vs Notification Log + List/Grid switch */}
                       <div className="flex items-center justify-between gap-2 pt-0.5">
@@ -2480,7 +2557,10 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         key={pg}
                         type="button"
                         onClick={() => {
+                          const targetSurah = getSurahForPage(pg);
                           setQuranPage(pg);
+                          onChangeSurahAyah(targetSurah.number, 1);
+                          setQuranViewMode('electronic');
                           setShowBookmarksSheet(false);
                           onTabChange('quran');
                         }}
@@ -2578,6 +2658,64 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             </div>
           )}
 
+          {/* Guest Sign-In Prompt Sheet when clicking to claim a Juz without logging in */}
+          {guestAuthPromptJuz !== null && (
+            <div
+              className="absolute inset-0 bg-black/55 z-20 flex items-end"
+              onClick={() => setGuestAuthPromptJuz(null)}
+            >
+              <div
+                className="w-full bg-white dark:bg-[#15201B] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#123D30] dark:text-[#E5C97B]">
+                    المشاركة في الجزء {guestAuthPromptJuz}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setGuestAuthPromptJuz(null)}
+                    className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-xs text-[#4B5852] dark:text-[#9CB0A6] leading-relaxed">
+                  يمكنك قراءة الجزء {guestAuthPromptJuz} مباشرة في المصحف الآن، أو تسجيل الدخول بحساب Google لحجزه وإتمامه باسمك في هذه الختمة.
+                </p>
+                {authError && (
+                  <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] bg-[#FEE2E2] dark:bg-[#3F1616] rounded-xl px-3 py-2 leading-relaxed">
+                    {authError}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={handleGoogleLogin}
+                    className="w-full inline-flex items-center justify-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold py-3 rounded-full disabled:opacity-60 cursor-pointer"
+                  >
+                    <LogIn className="w-4 h-4" />
+                    <span>{authBusy ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب Google'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const juzNum = guestAuthPromptJuz;
+                      setGuestAuthPromptJuz(null);
+                      if (juzNum) handleOpenJuzInMushaf(juzNum);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 bg-[#F4EFE0] dark:bg-[#1E2C25] text-[#123D30] dark:text-[#E5C97B] text-xs font-bold py-2.5 rounded-full cursor-pointer"
+                  >
+                    <BookOpen className="w-4 h-4" />
+                    <span>قراءة الجزء {guestAuthPromptJuz} في المصحف الآن</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Toast Notification inside Phone */}
           {toastMsg && (
             <div className="absolute bottom-3 inset-x-3 z-30 bg-[#1B2622] dark:bg-[#23352D] border border-transparent dark:border-[#3B3422] text-white text-xs rounded-xl px-3.5 py-2.5 shadow-lg leading-relaxed">
@@ -2647,104 +2785,64 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
         }}
       />
 
-      {/* Expanded Mushaf Reader Overlay Modal (Electronic + Tafsir/Shaarawy + PDF) */}
+      {/* Expanded Fullscreen Mushaf Reader Overlay Modal (Electronic + Tafsir/Shaarawy) */}
       {isExpandedReader && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#FFFCF4] dark:bg-[#0E1512] sm:bg-black/75 sm:backdrop-blur-xs flex items-center justify-center p-0 sm:p-4"
           onClick={() => setIsExpandedReader(false)}
         >
           <div
-            className="w-full max-w-4xl max-h-[92vh] bg-[#F8F7F1] dark:bg-[#0E1512] rounded-2xl border border-[#D9B96E] dark:border-[#3B3422] shadow-2xl flex flex-col overflow-hidden"
+            className="w-full h-[100dvh] sm:h-[92dvh] sm:max-w-4xl bg-[#FFFCF4] dark:bg-[#0E1512] rounded-none sm:rounded-2xl border-0 sm:border sm:border-[#D9B96E] dark:sm:border-[#3B3422] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 border-b border-transparent dark:border-[#24352D]">
-              <div className="flex items-center gap-3 min-w-0">
-                <BookOpen className="w-5 h-5 text-[#D9B96E] shrink-0" />
-                <div className="min-w-0">
-                  <h3 className="font-bold text-sm truncate">
-                    {quranViewMode === 'pdf'
-                      ? `المصحف الشريف · سورة ${activeSurah.name}`
-                      : quranViewMode === 'tafsir'
-                      ? `التفسير وحلقات الشيخ الشعراوي · سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`
-                      : `المصحف الإلكتروني · سورة ${(SURAH_INDEX.find((s) => s.number === surahNumber) || activeSurah).name}`}
-                  </h3>
-                  <p className="text-[11px] text-white/75 tabular-nums">
-                    {quranViewMode === 'pdf'
-                      ? `صفحة ${quranPage} من ${TOTAL_MUSHAF_PAGES}`
-                      : `الآية ${activeAyah} من ${surahData?.numberOfAyahs ?? 0}`}
-                  </p>
-                </div>
-              </div>
+            <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-3 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 border-b border-transparent dark:border-[#24352D]">
+              <select
+                value={surahNumber}
+                onChange={(e) => {
+                  const surahNum = Number(e.target.value);
+                  handleSelectSurah(surahNum, false);
+                }}
+                aria-label="اختر السورة في العرض الموسع"
+                className="flex-1 min-w-0 bg-white/10 text-white border border-white/20 rounded-lg px-2.5 min-h-[40px] text-xs font-semibold focus:outline-none"
+              >
+                {SURAH_INDEX.map((s) => (
+                  <option key={s.number} value={s.number} className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
+                    {s.number}. سورة {s.name}
+                  </option>
+                ))}
+              </select>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                <select
-                  value={quranViewMode === 'pdf' ? activeSurah.number : surahNumber}
-                  onChange={(e) => {
-                    const surahNum = Number(e.target.value);
-                    handleSelectSurah(surahNum, false);
-                  }}
-                  aria-label="اختر السورة في العرض الموسع"
-                  className="bg-white/10 text-white border border-white/20 rounded-lg px-2 py-1.5 text-xs font-semibold focus:outline-none"
-                >
-                  {SURAH_INDEX.map((s) => (
-                    <option key={s.number} value={s.number} className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
-                      {s.number}. {s.name}
-                    </option>
-                  ))}
-                </select>
                 <button
                   type="button"
-                  onClick={() => setQuranViewMode('electronic')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                    quranViewMode === 'electronic'
-                      ? 'bg-[#D9B96E] text-[#123D30]'
-                      : 'bg-white/10 hover:bg-white/20 text-white'
-                  }`}
-                >
-                  المصحف
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuranViewMode('tafsir')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  onClick={() =>
+                    setQuranViewMode((prev) => (prev === 'electronic' ? 'tafsir' : 'electronic'))
+                  }
+                  className={`px-2.5 min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                     quranViewMode === 'tafsir'
                       ? 'bg-[#D9B96E] text-[#123D30]'
                       : 'bg-white/10 hover:bg-white/20 text-white'
                   }`}
                 >
-                  التفسير والشعراوي
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuranViewMode('pdf')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                    quranViewMode === 'pdf'
-                      ? 'bg-[#D9B96E] text-[#123D30]'
-                      : 'bg-white/10 hover:bg-white/20 text-white'
-                  }`}
-                >
-                  PDF
+                  {quranViewMode === 'tafsir' ? 'المصحف' : 'التفسير'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsExpandedReader(false)}
-                  className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"
-                  aria-label="إغلاق"
+                  className="inline-flex items-center gap-1 px-2.5 min-h-[40px] rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                  aria-label="تصغير المصحف"
                 >
-                  <X className="w-5 h-5" />
+                  <Minimize2 className="w-4 h-4 text-[#D9B96E]" />
+                  <span>تصغير</span>
                 </button>
               </div>
             </div>
 
-            {/* Large Mushaf / Tafsir Content */}
-            <div className="flex-1 overflow-y-auto p-4 flex justify-center bg-[#F3EFE2] dark:bg-[#0A100D]">
-              {quranViewMode === 'pdf' ? (
-                <div className="w-full max-w-[520px] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-2 shadow-sm">
-                  <MushafPdfPage page={quranPage} className="min-h-[540px]" />
-                </div>
-              ) : quranViewMode === 'tafsir' ? (
-                <div className="w-full border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-4 shadow-sm">
+            {/* Full-Viewport Mushaf / Tafsir Content */}
+            {quranViewMode === 'tafsir' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto thin-scroll p-3 sm:p-4 bg-[#F3EFE2] dark:bg-[#0A100D]">
+                <div className="w-full max-w-[760px] mx-auto border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-3 sm:p-4 shadow-xs">
                   <TafsirAndShaarawyView
                     surahNumber={surahNumber}
                     activeAyah={activeAyah}
@@ -2752,8 +2850,10 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     shaarawyPlayer={shaarawyPlayer}
                   />
                 </div>
-              ) : (
-                <div className="w-full max-w-[640px] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-3 shadow-sm">
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden p-0 sm:p-3 bg-[#FFFCF4] dark:bg-[#0E1512] sm:bg-[#F3EFE2] dark:sm:bg-[#0A100D]">
+                <div className="flex-1 min-h-0 flex flex-col w-full sm:max-w-[760px] sm:mx-auto sm:border sm:border-[#D9B96E] dark:sm:border-[#3B3422] sm:rounded-2xl sm:bg-[#FFFCF4] dark:sm:bg-[#111A16] sm:p-3">
                   <InteractiveMushafReader
                     surahData={surahData}
                     surahLoading={surahLoading}
@@ -2773,58 +2873,20 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     playbackRate={playbackRate}
                     onCycleRate={handleCyclePlaybackRate}
                     onOpenTafsir={() => setQuranViewMode('tafsir')}
+                    isExpanded
                   />
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Modal Pagination */}
-            {quranViewMode === 'pdf' ? (
-              <div className="bg-white dark:bg-[#15201B] border-t border-[#E5E2D8] dark:border-[#24352D] px-4 py-2.5 flex items-center justify-between shrink-0">
-                <button
-                  type="button"
-                  disabled={quranPage <= 1}
-                  onClick={() => jumpToPage(quranPage - 1)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                  <span>السابقة</span>
-                </button>
-
-                <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-[#17201C] dark:text-[#F1EDE2]">
-                  <span>صفحة</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={TOTAL_MUSHAF_PAGES}
-                    value={quranPage}
-                    onChange={(e) => {
-                      const v = parseInt(e.target.value, 10);
-                      if (!Number.isNaN(v)) jumpToPage(v, false);
-                    }}
-                    aria-label="انتقال إلى صفحة"
-                    className="w-14 text-center border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#0E1512] rounded-lg py-1 font-bold text-[#123D30] dark:text-[#E5C97B]"
-                  />
-                  <span>من {TOTAL_MUSHAF_PAGES}</span>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={quranPage >= TOTAL_MUSHAF_PAGES}
-                  onClick={() => jumpToPage(quranPage + 1)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
-                >
-                  <span>التالية</span>
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
-            ) : quranViewMode === 'electronic' ? (
-              <div className="bg-white dark:bg-[#15201B] border-t border-[#E5E2D8] dark:border-[#24352D] px-4 py-2.5 flex items-center justify-between shrink-0">
+            {quranViewMode === 'electronic' && (
+              <div className="bg-white dark:bg-[#15201B] border-t border-[#E5E2D8] dark:border-[#24352D] px-3 sm:px-4 py-1.5 flex items-center justify-between shrink-0">
                 <button
                   type="button"
                   disabled={surahNumber <= 1}
                   onClick={() => handleSelectSurah(Math.max(1, surahNumber - 1), false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 min-h-[44px] rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                   <span>السورة السابقة</span>
@@ -2836,13 +2898,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   type="button"
                   disabled={surahNumber >= 114}
                   onClick={() => handleSelectSurah(Math.min(114, surahNumber + 1), false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 min-h-[44px] rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <span>السورة التالية</span>
                   <ChevronLeft className="w-4 h-4" />
                 </button>
               </div>
-            ) : null}
+            )}
           </div>
         </div>
       )}

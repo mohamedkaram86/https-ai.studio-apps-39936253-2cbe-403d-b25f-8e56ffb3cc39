@@ -117,20 +117,6 @@ export default defineConfig(({mode}) => {
               },
             },
             {
-              urlPattern: /\/assets\/.*\.pdf$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'mushaf-pdf-cache',
-                expiration: {
-                  maxEntries: 4,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
               urlPattern: /^https:\/\/(api\.alquran\.cloud|cdn\.jsdelivr\.net)\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
