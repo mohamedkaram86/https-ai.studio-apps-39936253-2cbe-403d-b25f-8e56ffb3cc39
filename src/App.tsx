@@ -31,6 +31,21 @@ import {
   PRAYER_LABELS,
   PrayerTimesData,
 } from './data/prayerTimes';
+import {
+  getNotificationPermissionState,
+  NotificationPermissionState,
+  requestAdhanNotificationPermission,
+  showAdhanSystemNotification,
+  unlockAdhanAudio,
+} from './utils/adhanNotifications';
+
+const DEFAULT_ENABLED_PRAYERS: Record<AdhanPrayerKey, boolean> = {
+  Fajr: true,
+  Dhuhr: true,
+  Asr: true,
+  Maghrib: true,
+  Isha: true,
+};
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -69,7 +84,13 @@ export default function App() {
   const [quranPauseSignal, setQuranPauseSignal] = useState(0);
 
   // Prayer Times & Adhan State
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('cairo');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('khatma_prayer_city') || 'cairo';
+    } catch {
+      return 'cairo';
+    }
+  });
   const [prayerData, setPrayerData] = useState<PrayerTimesData | null>(null);
   const [prayerLoading, setPrayerLoading] = useState<boolean>(true);
   const [prayerError, setPrayerError] = useState<string | null>(null);
@@ -77,33 +98,102 @@ export default function App() {
   const [gpsBusy, setGpsBusy] = useState(false);
   const [nowDate, setNowDate] = useState<Date>(() => new Date());
 
-  const [muezzinId, setMuezzinId] = useState<string>(MUEZZIN_OPTIONS[0].id);
+  const [muezzinId, setMuezzinId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('khatma_adhan_muezzin') || MUEZZIN_OPTIONS[0].id;
+    } catch {
+      return MUEZZIN_OPTIONS[0].id;
+    }
+  });
   const [adhanPlaying, setAdhanPlaying] = useState(false);
   const [adhanLoading, setAdhanLoading] = useState(false);
   const [adhanError, setAdhanError] = useState<string | null>(null);
-  const [autoAdhanEnabled, setAutoAdhanEnabled] = useState(true);
+  const [autoAdhanEnabled, setAutoAdhanEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('khatma_adhan_auto');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [enabledPrayers, setEnabledPrayers] = useState<
     Record<AdhanPrayerKey, boolean>
-  >({
-    Fajr: true,
-    Dhuhr: true,
-    Asr: true,
-    Maghrib: true,
-    Isha: true,
+  >(() => {
+    try {
+      const raw = localStorage.getItem('khatma_adhan_prayers');
+      if (raw) {
+        return { ...DEFAULT_ENABLED_PRAYERS, ...JSON.parse(raw) };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_ENABLED_PRAYERS;
   });
   const [activeAdhanBanner, setActiveAdhanBanner] = useState<string | null>(null);
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermissionState>(() => getNotificationPermissionState());
 
   const shaarawyAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastShaarawyUrlRef = useRef<string>('');
   const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
   const lastAdhanUrlRef = useRef<string>('');
-  const lastAutoTriggeredRef = useRef<string>('');
+  const audioUnlockedRef = useRef<boolean>(false);
+  const lastAutoTriggeredRef = useRef<string>(
+    (() => {
+      try {
+        return localStorage.getItem('khatma_last_adhan_stamp') || '';
+      } catch {
+        return '';
+      }
+    })()
+  );
 
-  // 1-second clock tick for live prayer countdown & auto-Adhan
+  // Persist prayer & Adhan preferences
   useEffect(() => {
-    const id = window.setInterval(() => setNowDate(new Date()), 1000);
-    return () => window.clearInterval(id);
+    try {
+      localStorage.setItem('khatma_prayer_city', selectedPresetId);
+      localStorage.setItem('khatma_adhan_muezzin', muezzinId);
+      localStorage.setItem('khatma_adhan_auto', String(autoAdhanEnabled));
+      localStorage.setItem('khatma_adhan_prayers', JSON.stringify(enabledPrayers));
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedPresetId, muezzinId, autoAdhanEnabled, enabledPrayers]);
+
+  // 1-second clock tick + immediate wake-up check on tab visibility/focus
+  useEffect(() => {
+    const refreshClock = () => {
+      setNowDate(new Date());
+      setNotificationPermission(getNotificationPermissionState());
+    };
+    const id = window.setInterval(refreshClock, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshClock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', refreshClock);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', refreshClock);
+    };
   }, []);
+
+  // Unlock mobile audio element on first user interaction in the session
+  useEffect(() => {
+    if (!autoAdhanEnabled || audioUnlockedRef.current) return;
+    const handleFirstGesture = () => {
+      if (audioUnlockedRef.current) return;
+      audioUnlockedRef.current = true;
+      unlockAdhanAudio(adhanAudioRef.current);
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+    };
+  }, [autoAdhanEnabled]);
 
   // Load prayer times when preset changes
   useEffect(() => {
@@ -143,19 +233,24 @@ export default function App() {
     return getNextPrayerInfo(prayerData, nowDate);
   }, [prayerData, nowDate]);
 
-  // Automatic Adhan trigger at exact prayer minute
+  // Automatic Adhan trigger at prayer minute (tolerant of mobile background timer throttling)
   useEffect(() => {
     if (!autoAdhanEnabled || !prayerData || !nextPrayer) return;
-    if (nextPrayer.currentSecond !== 0) return;
 
     for (const key of ADHAN_PRAYER_KEYS) {
       if (enabledPrayers[key] && prayerData.timings[key] === nextPrayer.currentHHMM) {
         const triggerStamp = `${prayerData.gregorianDate}:${key}:${nextPrayer.currentHHMM}`;
         if (lastAutoTriggeredRef.current !== triggerStamp) {
           lastAutoTriggeredRef.current = triggerStamp;
-          setActiveAdhanBanner(
-            `حان الآن موعد أذان ${PRAYER_LABELS[key]} (${prayerData.locationLabel})`
-          );
+          try {
+            localStorage.setItem('khatma_last_adhan_stamp', triggerStamp);
+          } catch {
+            // ignore storage errors
+          }
+          const title = `حان الآن موعد أذان ${PRAYER_LABELS[key]}`;
+          const body = `${prayerData.locationLabel} · تقبل الله طاعتكم`;
+          setActiveAdhanBanner(`${title} (${prayerData.locationLabel})`);
+          showAdhanSystemNotification(title, body, `adhan-${triggerStamp}`);
           setAdhanPlaying(true);
         }
         break;
@@ -217,10 +312,12 @@ export default function App() {
         .play()
         .then(() => {
           setAdhanLoading(false);
+          setAdhanError(null);
         })
         .catch(() => {
           setAdhanLoading(false);
           setAdhanPlaying(false);
+          setAdhanError('المتصفح منع التشغيل التلقائي لصوت الأذان؛ اضغط «سماع الأذان» للتشغيل.');
         });
     } else {
       audio.pause();
@@ -322,7 +419,45 @@ export default function App() {
       setActiveAdhanBanner(null);
       setAdhanPlaying(false);
     },
-    onTogglePlayAdhan: () => setAdhanPlaying((p) => !p),
+    onTogglePlayAdhan: () => {
+      setAdhanError(null);
+      setAdhanPlaying((p) => !p);
+    },
+    notificationPermission,
+    onRequestNotificationPermission: async () => {
+      audioUnlockedRef.current = true;
+      await unlockAdhanAudio(adhanAudioRef.current);
+      const nextPerm = await requestAdhanNotificationPermission();
+      setNotificationPermission(nextPerm);
+      if (nextPerm === 'granted') {
+        await showAdhanSystemNotification(
+          'تم تفعيل إشعارات الأذان',
+          'سيصلك تنبيه مواقيت الصلاة على جهازك بإذن الله.',
+          'khatma-adhan-enabled'
+        );
+      }
+    },
+    onTestAdhanNotification: async () => {
+      audioUnlockedRef.current = true;
+      await unlockAdhanAudio(adhanAudioRef.current);
+      let perm = getNotificationPermissionState();
+      if (perm === 'default') {
+        perm = await requestAdhanNotificationPermission();
+        setNotificationPermission(perm);
+      }
+      const label = nextPrayer?.nextLabel || 'الصلاة';
+      const loc = prayerData?.locationLabel || 'موقعك';
+      setActiveAdhanBanner(`تجربة تنبيه أذان ${label} (${loc})`);
+      if (perm === 'granted') {
+        await showAdhanSystemNotification(
+          `تجربة تنبيه أذان ${label}`,
+          `${loc} · الإشعارات تعمل بنجاح على جهازك`,
+          'khatma-adhan-test'
+        );
+      } else {
+        setAdhanError('يرجى السماح بالإشعارات في المتصفح ليظهر التنبيه على شاشة الموبايل.');
+      }
+    },
   };
 
   const prayerProps = {
@@ -370,7 +505,7 @@ export default function App() {
       {/* Shared Adhan Audio Element */}
       <audio
         ref={adhanAudioRef}
-        preload="none"
+        preload="auto"
         onCanPlay={() => setAdhanLoading(false)}
         onEnded={() => {
           setAdhanPlaying(false);

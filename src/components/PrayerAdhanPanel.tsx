@@ -25,6 +25,8 @@ import {
   PrayerTimesData,
 } from '../data/prayerTimes';
 
+import { NotificationPermissionState } from '../utils/adhanNotifications';
+
 export interface AdhanPlayerControl {
   muezzinId: string;
   onChangeMuezzin: (id: string) => void;
@@ -38,6 +40,9 @@ export interface AdhanPlayerControl {
   activeAdhanBanner: string | null;
   onDismissBanner: () => void;
   onTogglePlayAdhan: () => void;
+  notificationPermission: NotificationPermissionState;
+  onRequestNotificationPermission: () => Promise<void>;
+  onTestAdhanNotification: () => Promise<void>;
 }
 
 interface PrayerAdhanPanelProps {
@@ -280,6 +285,52 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
         {adhanControl.error && (
           <p className="text-[11px] text-[#FECACA]">{adhanControl.error}</p>
         )}
+
+        {/* Mobile System Notification Controls */}
+        <div className="bg-white/10 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="text-xs font-bold text-white">
+              {adhanControl.notificationPermission === 'granted'
+                ? 'إشعارات الموبايل مُفعَّلة'
+                : adhanControl.notificationPermission === 'denied'
+                ? 'الإشعارات محظورة من المتصفح'
+                : adhanControl.notificationPermission === 'unsupported'
+                ? 'لإشعارات الآيفون ثبّت التطبيق أولاً'
+                : 'تفعيل إشعارات الأذان على الموبايل'}
+            </p>
+            <p className="text-[11px] text-white/75 leading-relaxed">
+              {adhanControl.notificationPermission === 'granted'
+                ? 'سيظهر تنبيه الأذان على شاشة الهاتف أثناء عمل التطبيق أو بقائه نشطاً.'
+                : adhanControl.notificationPermission === 'denied'
+                ? 'اسمح بالإشعارات من إعدادات الموقع في المتصفح (أيقونة القفل بجانب العنوان).'
+                : adhanControl.notificationPermission === 'unsupported'
+                ? 'على آيفون، اختر «إضافة إلى الشاشة الرئيسية» لتفعيل تنبيهات الويب.'
+                : 'اضغط لتفعيل ظهور إشعار الأذان وصوته تلقائياً عند دخول الوقت.'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {adhanControl.notificationPermission === 'default' && (
+              <button
+                type="button"
+                onClick={() => adhanControl.onRequestNotificationPermission()}
+                className="min-h-[38px] px-3 rounded-lg bg-[#D9B96E] hover:bg-[#cca958] text-[#123D30] text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                السماح بالإشعارات
+              </button>
+            )}
+            {adhanControl.notificationPermission !== 'denied' &&
+              adhanControl.notificationPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={() => adhanControl.onTestAdhanNotification()}
+                  className="min-h-[38px] px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  تجربة الإشعار
+                </button>
+              )}
+          </div>
+        </div>
       </div>
 
       {/* Prayer Times Grid / List */}

@@ -3,6 +3,9 @@ export interface QuranReciter {
   name: string;
   style: string;
   folder: string;
+  mode?: 'ayah' | 'surah';
+  surahBaseUrl?: string;
+  missingSurahs?: number[];
 }
 
 export const QURAN_RECITERS: QuranReciter[] = [
@@ -11,6 +14,21 @@ export const QURAN_RECITERS: QuranReciter[] = [
     name: 'الشيخ مشاري راشد العفاسي',
     style: 'مرتل',
     folder: 'Alafasy_128kbps',
+  },
+  {
+    id: 'fares_abbad',
+    name: 'الشيخ فارس عباد',
+    style: 'مرتل',
+    folder: 'Fares_Abbad_64kbps',
+  },
+  {
+    id: 'islam_sobhi',
+    name: 'الشيخ إسلام صبحي',
+    style: 'سورة كاملة · مرتل',
+    folder: 'islam-sobhi',
+    mode: 'surah',
+    surahBaseUrl: 'https://cdn.mp3quran.net/audio/islam-sobhi/r1/',
+    missingSurahs: [37, 39, 40, 45, 65],
   },
   {
     id: 'husary',
@@ -76,6 +94,18 @@ export function getAyahAudioUrl(
   const s = String(surahNumber).padStart(3, '0');
   const a = String(ayahInSurah).padStart(3, '0');
   return `https://everyayah.com/data/${reciterFolder}/${s}${a}.mp3`;
+}
+
+export function getQuranAudioUrl(
+  reciter: QuranReciter,
+  surahNumber: number,
+  ayahInSurah: number
+): string {
+  if (reciter.mode === 'surah' && reciter.surahBaseUrl) {
+    const s = String(surahNumber).padStart(3, '0');
+    return `${reciter.surahBaseUrl}${s}.mp3`;
+  }
+  return getAyahAudioUrl(reciter.folder, surahNumber, ayahInSurah);
 }
 
 export function toArabicDigits(num: number): string {

@@ -60,7 +60,7 @@ import {
 } from '../data/surahPages';
 import {
   fetchSurahUthmani,
-  getAyahAudioUrl,
+  getQuranAudioUrl,
   QURAN_RECITERS,
   SurahUthmaniData,
 } from '../data/quranAudio';
@@ -213,7 +213,17 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [showHijriConverter, setShowHijriConverter] = useState(false);
   const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir'>('electronic');
   const [quranPage, setQuranPage] = useState(1);
-  const [reciterId, setReciterId] = useState(QURAN_RECITERS[0].id);
+  const [reciterId, setReciterId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('khatma_quran_reciter');
+      if (saved && QURAN_RECITERS.some((r) => r.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return QURAN_RECITERS[0].id;
+  });
   const [isPlaying, setIsPlaying] = useState(false);
   const [repeatAyah, setRepeatAyah] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -479,11 +489,32 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const isOriginal = previewMode === 'original';
 
   useEffect(() => {
+    try {
+      localStorage.setItem('khatma_quran_reciter', reciterId);
+    } catch {
+      // ignore storage errors
+    }
+  }, [reciterId]);
+
+  useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     const reciter =
       QURAN_RECITERS.find((r) => r.id === reciterId) || QURAN_RECITERS[0];
-    const nextUrl = getAyahAudioUrl(reciter.folder, surahNumber, activeAyah);
+
+    if (reciter.mode === 'surah' && reciter.missingSurahs?.includes(surahNumber)) {
+      audio.pause();
+      setAudioLoading(false);
+      if (isPlaying) {
+        setIsPlaying(false);
+        setAudioError(`هذه السورة غير متوفرة بصوت ${reciter.name} حالياً، اختر سورة أخرى أو قارئاً آخر.`);
+      } else {
+        setAudioError(null);
+      }
+      return;
+    }
+
+    const nextUrl = getQuranAudioUrl(reciter, surahNumber, activeAyah);
     audio.playbackRate = playbackRate;
 
     if (lastAudioUrlRef.current !== nextUrl) {
@@ -540,16 +571,20 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
   const handleAudioEnded = () => {
     const audio = audioRef.current;
+    const reciter =
+      QURAN_RECITERS.find((r) => r.id === reciterId) || QURAN_RECITERS[0];
     if (repeatAyah && audio) {
       audio.currentTime = 0;
       audio.play().catch(() => setIsPlaying(false));
       return;
     }
-    const total = surahData?.ayahs.length ?? 0;
-    if (activeAyah < total) {
-      onChangeSurahAyah(surahNumber, activeAyah + 1);
-      setPagesReadSession((s) => s + 1);
-      return;
+    if (reciter.mode !== 'surah') {
+      const total = surahData?.ayahs.length ?? 0;
+      if (activeAyah < total) {
+        onChangeSurahAyah(surahNumber, activeAyah + 1);
+        setPagesReadSession((s) => s + 1);
+        return;
+      }
     }
     if (surahNumber < 114) {
       const nextSurah = surahNumber + 1;

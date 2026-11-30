@@ -217,7 +217,11 @@ export const InteractiveMushafReader: React.FC<InteractiveMushafReaderProps> = (
                   ? 'bg-[#E4EFE8] dark:bg-[#1E3B2F] border-[#123D30] dark:border-[#D9B96E] text-[#123D30] dark:text-[#E5C97B]'
                   : 'bg-white dark:bg-[#0E1512] border-[#E5E2D8] dark:border-[#24352D] text-[#5A6660] dark:text-[#9CB0A6]'
               }`}
-              title="تكرار الآية الحالية"
+              title={
+                currentReciter.mode === 'surah'
+                  ? 'تكرار السورة الحالية'
+                  : 'تكرار الآية الحالية'
+              }
             >
               <Repeat className="w-3 h-3" />
               <span>تكرار</span>
