@@ -2259,11 +2259,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   <p className="font-bold text-base mt-2.5 text-[#17201C] dark:text-[#F1EDE2]">
                     {!isOriginal && signedIn ? currentUserDisplayName : 'زائر ختمة'}
                   </p>
-                  {!isOriginal && (
+                  {!isOriginal && signedIn && firebaseUser?.email && (
                     <p className="text-xs text-black/55 dark:text-[#9CB0A6] mt-0.5">
-                      {signedIn
-                        ? firebaseUser?.email || 'حساب موثق · Firebase Auth'
-                        : 'وضع الزائر (سجّل بحساب Google للمزامنة على Firebase)'}
+                      {firebaseUser.email}
                     </p>
                   )}
                 </div>
@@ -2327,7 +2325,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           try {
                             await onFirebaseSignOut();
                             setAuthError(null);
-                            notify('تم تسجيل الخروج من Firebase');
+                            notify('تم تسجيل الخروج');
                           } catch {
                             notify('تعذر تسجيل الخروج، حاول مرة أخرى.');
                           }
@@ -2350,8 +2348,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       {isOriginal
                         ? 'البيانات الشخصية'
                         : signedIn
-                        ? 'تسجيل الخروج من Firebase'
-                        : 'تسجيل الدخول بحساب Google (Firebase)'}
+                        ? 'تسجيل الخروج'
+                        : 'تسجيل الدخول'}
                     </span>
                     <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
@@ -2433,23 +2431,6 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     </span>
                     <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
-                </div>
-
-                <div className="bg-white dark:bg-[#15201B] border border-[#EAE7DE] dark:border-[#24352D] rounded-2xl p-3.5 flex items-center gap-3.5">
-                  <img
-                    src="/pwa-512x512.png"
-                    alt="أيقونة تطبيق ختمة على الموبايل"
-                    className="w-14 h-14 rounded-2xl object-cover shadow-md shrink-0"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-xs font-bold text-[#123D30] dark:text-[#E5C97B]">
-                      أيقونة التطبيق على شاشة الموبايل
-                    </p>
-                    <p className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6] leading-relaxed">
-                      مصممة بدقة عالية ومتوافقة مع أجهزة أندرويد وآيفون عند تثبيت التطبيق.
-                    </p>
-                  </div>
                 </div>
 
                 <AdSenseBanner />
