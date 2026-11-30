@@ -235,6 +235,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [notifEnabled, setNotifEnabled] = useState(true);
   const [offlineReady, setOfflineReady] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [showBookmarksSheet, setShowBookmarksSheet] = useState(false);
   const [showNotifInbox, setShowNotifInbox] = useState(false);
   const [showPrivacySheet, setShowPrivacySheet] = useState(false);
@@ -251,6 +253,37 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     window.setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2800);
+  };
+
+  const handleGoogleLogin = async () => {
+    if (!standalone || !onGoogleSignIn) {
+      setLocalSignedIn(true);
+      notify('تم تسجيل الدخول بنجاح');
+      return;
+    }
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await onGoogleSignIn();
+      notify('تم تسجيل الدخول بحساب Google بنجاح');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      let msg = 'تعذر إتمام تسجيل الدخول بحساب Google، حاول مرة أخرى.';
+      if (code === 'auth/unauthorized-domain') {
+        msg = `النطاق (${host}) غير مضاف في Authorized domains داخل Firebase Authentication.`;
+      } else if (code === 'auth/popup-blocked') {
+        msg = 'المتصفح منع نافذة تسجيل الدخول المنبثقة. اسمح بالنوافذ المنبثقة ثم أعد المحاولة.';
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        msg = 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
+      } else if (code === 'auth/network-request-failed') {
+        msg = 'تعذر الاتصال بالشبكة، تحقق من الإنترنت وحاول مجدداً.';
+      }
+      setAuthError(msg);
+      notify(msg);
+    } finally {
+      setAuthBusy(false);
+    }
   };
 
   // Handle deep-link ?group=<id> parameter for shared group invitations
@@ -1334,25 +1367,26 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           تُحفظ مجموعات الختمة والأجزاء والأسماء بشكل خاص وآمن على حسابك في Google وFirebase.
                         </p>
                       </div>
-                      {standalone && onGoogleSignIn ? (
-                        <button
-                          type="button"
-                          onClick={() => onGoogleSignIn().catch(() => {})}
-                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
-                        >
-                          <LogIn className="w-4 h-4" />
-                          <span>تسجيل الدخول بحساب Google</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setLocalSignedIn(true)}
-                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
-                        >
-                          <LogIn className="w-4 h-4" />
-                          <span>تسجيل الدخول</span>
-                        </button>
+                      {authError && (
+                        <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] bg-[#FEE2E2] dark:bg-[#3F1616] rounded-xl px-3 py-2 leading-relaxed">
+                          {authError}
+                        </p>
                       )}
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={handleGoogleLogin}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>
+                          {authBusy
+                            ? 'جاري تسجيل الدخول...'
+                            : standalone && onGoogleSignIn
+                            ? 'تسجيل الدخول بحساب Google'
+                            : 'تسجيل الدخول'}
+                        </span>
+                      </button>
                     </div>
                   ) : groups.length === 0 ? (
                     <div className="bg-white dark:bg-[#15201B] rounded-[20px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center space-y-3">
@@ -1572,17 +1606,25 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
 
                   {!signedIn && standalone && onGoogleSignIn && (
-                    <div className="bg-[#FAF6EC] dark:bg-[#1A2620] border border-[#D9B96E] dark:border-[#3B3422] rounded-xl p-3 flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#123D30] dark:text-[#E5C97B]">
-                        سجّل بحساب Google لحفظ مجموعاتك على Firebase
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onGoogleSignIn().catch(() => {})}
-                        className="px-3 py-1.5 rounded-lg bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold shrink-0 cursor-pointer"
-                      >
-                        تسجيل الدخول
-                      </button>
+                    <div className="bg-[#FAF6EC] dark:bg-[#1A2620] border border-[#D9B96E] dark:border-[#3B3422] rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#123D30] dark:text-[#E5C97B]">
+                          سجّل بحساب Google لحفظ مجموعاتك على Firebase
+                        </span>
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={handleGoogleLogin}
+                          className="px-3 py-1.5 rounded-lg bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold shrink-0 cursor-pointer disabled:opacity-60"
+                        >
+                          {authBusy ? 'جاري الدخول...' : 'تسجيل الدخول'}
+                        </button>
+                      </div>
+                      {authError && (
+                        <p className="text-[11px] text-[#DC2626] dark:text-[#FCA5A5] leading-relaxed">
+                          {authError}
+                        </p>
+                      )}
                     </div>
                   )}
 
@@ -2194,16 +2236,16 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         return;
                       }
                       if (standalone && onGoogleSignIn && onFirebaseSignOut) {
-                        try {
-                          if (signedIn) {
+                        if (signedIn) {
+                          try {
                             await onFirebaseSignOut();
+                            setAuthError(null);
                             notify('تم تسجيل الخروج من Firebase');
-                          } else {
-                            await onGoogleSignIn();
-                            notify('تم تسجيل الدخول عبر Google ومزامنة حسابك على Firebase');
+                          } catch {
+                            notify('تعذر تسجيل الخروج، حاول مرة أخرى.');
                           }
-                        } catch {
-                          notify('تم إلغاء تسجيل الدخول أو تعذر الاتصال بـ Firebase.');
+                        } else {
+                          await handleGoogleLogin();
                         }
                         return;
                       }

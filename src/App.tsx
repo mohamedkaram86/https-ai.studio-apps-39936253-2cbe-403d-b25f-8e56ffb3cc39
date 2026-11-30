@@ -8,7 +8,12 @@ import {
 import { ShaarawyPlayerControl } from './components/TafsirAndShaarawyView';
 import { AdhanPlayerControl } from './components/PrayerAdhanPanel';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  auth,
+  completeGoogleRedirectSignIn,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
 import { ensureUserDocs } from './services/khatmaFirebase';
 import {
   getShaarawyEpisodeUrl,
@@ -35,6 +40,9 @@ export default function App() {
   const [activeAyah, setActiveAyah] = useState(1);
 
   useEffect(() => {
+    completeGoogleRedirectSignIn().catch((err) => {
+      console.error('Google redirect sign-in error:', err);
+    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
