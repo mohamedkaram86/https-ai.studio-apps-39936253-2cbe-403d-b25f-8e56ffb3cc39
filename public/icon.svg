@@ -1,6 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#123D30"/>
-  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#D9B96E" stroke-opacity="0.35" stroke-width="6"/>
-  <path d="M296 122a134 134 0 1 0 104 219 108 108 0 1 1-104-219Z" fill="#D9B96E"/>
-  <path d="M352 148l12 28 30 3-23 20 7 30-26-16-26 16 7-30-23-20 30-3z" fill="#D9B96E"/>
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#155D42"/>
+      <stop offset="100%" stop-color="#08241A"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5E1A4"/>
+      <stop offset="50%" stop-color="#D9B96E"/>
+      <stop offset="100%" stop-color="#AD8838"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="none" stroke="url(#gold)" stroke-width="14" stroke-linejoin="round">
+    <rect x="116" y="116" width="280" height="280" rx="8"/>
+    <rect x="116" y="116" width="280" height="280" rx="8" transform="rotate(45 256 256)"/>
+  </g>
+  <g fill="none" stroke="url(#gold)" stroke-width="5" stroke-opacity="0.55">
+    <rect x="142" y="142" width="228" height="228" rx="4"/>
+    <rect x="142" y="142" width="228" height="228" rx="4" transform="rotate(45 256 256)"/>
+  </g>
+  <path d="M266 154a32 32 0 1 0 28 48 25 25 0 1 1-28-48Z" fill="url(#gold)"/>
+  <g fill="#FFFFFF">
+    <path d="M250 232c-22-10-46-12-66-6v62c20-6 44-3 66 9v-65Zm12 0v65c22-12 46-15 66-9v-62c-20-6-44-4-66 6Z"/>
+    <path d="M174 232l-16 56c26-5 54 0 98 22 44-22 72-27 98-22l-16-56-8 2 13 46c-25-4-51 2-87 20-36-18-62-24-87-20l13-46-8-2Z"/>
+    <path d="M214 316l-18 22h28l18-16-28-6Zm84 0l18 22h-28l-18-16 28-6Z"/>
+  </g>
 </svg>

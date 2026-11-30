@@ -48,74 +48,12 @@ export interface ParsedJuzAssignment {
   completed: boolean;
 }
 
-export const WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS: ParsedJuzAssignment[] = [
-  { juz: 1, assignee: 'أ/ هدير عربي', completed: false },
-  { juz: 2, assignee: 'أ/ يوسف أبو بكر', completed: false },
-  { juz: 3, assignee: 'أ/ محمد كرم', completed: true },
-  { juz: 4, assignee: 'أ/ عمرو إبراهيم', completed: true },
-  { juz: 5, assignee: 'أ/ محمد الفولي', completed: true },
-  { juz: 6, assignee: 'أ/ سامح', completed: true },
-  { juz: 7, assignee: 'أ/ معتز محمد', completed: true },
-  { juz: 8, assignee: 'أ/ رفعت محمد', completed: true },
-  { juz: 9, assignee: 'أ/ محمد رفيق', completed: true },
-  { juz: 10, assignee: 'أ/ أحمد إيهاب', completed: false },
-  { juz: 11, assignee: 'أ/ شيماء عبد المنعم', completed: true },
-  { juz: 12, assignee: 'أ/ مي عفيفي', completed: true },
-  { juz: 13, assignee: 'أ/ شريف وحيد + أ/ زينب عبد الكريم', completed: true },
-  { juz: 14, assignee: 'أ/ حازم محمد', completed: true },
-  { juz: 15, assignee: 'أ/ أم معتز', completed: true },
-  { juz: 16, assignee: 'أ/ يوسف إبراهيم', completed: true },
-  { juz: 17, assignee: 'أ/ أبو الحسن عمر', completed: true },
-  { juz: 18, assignee: 'أ/ أم يوسف', completed: true },
-  { juz: 19, assignee: 'أ/ إسلام أبو بكرم', completed: true },
-  { juz: 20, assignee: 'أ/ محمود حامد', completed: true },
-  { juz: 21, assignee: 'أ/ أم نور', completed: true },
-  { juz: 22, assignee: 'أ/ مصطفى علي خاطر', completed: true },
-  { juz: 23, assignee: 'أ/ أم عمر', completed: true },
-  { juz: 24, assignee: 'أ/ يوسف أيمن', completed: true },
-  { juz: 25, assignee: 'أ/ عريب', completed: true },
-  { juz: 26, assignee: 'أ/ أم أحمد', completed: true },
-  { juz: 27, assignee: 'أ/ إسراء سالم', completed: true },
-  { juz: 28, assignee: 'أ/ محمد خالد', completed: true },
-  { juz: 29, assignee: 'أ/ أم عبد الرحمن', completed: true },
-  { juz: 30, assignee: 'أ/ مصطفى علي', completed: true },
-];
-
 export const SAMPLE_WHATSAPP_KHATMA_TEXT = `بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
-﴿ إِنَّ هَٰذَا الْقُرْآنَ يَهْدِي لِلَّتِي هِيَ أَقْوَمُ وَيُبَشِّرُ الْمُؤْمِنِينَ الَّذِينَ يَعْمَلُونَ الصَّالِحَاتِ أَنَّ لَهُمْ أَجْرًا كَبِيرًا ﴾
-صدق الله العظيم
-الختمة الأسبوعية..
+الختمة الأسبوعية
 الجزء - الاسم
-1- أ/ هدير عربي
-2- أ/ يوسف أبو بكر
-3- أ/ محمد كرم ✅
-4- أ/ عمرو إبراهيم ✅
-5- أ/ محمد الفولي ✅
-6- أ/ سامح ✅
-7- أ/ معتز محمد ✅
-8- أ/ رفعت محمد ✅
-9- أ/ محمد رفيق ✅
-10- أ/ أحمد إيهاب
-11- أ/ شيماء عبد المنعم ✅
-12- أ/ مي عفيفي ✅
-13- أ/ شريف وحيد + أ/ زينب عبد الكريم ✅
-14- أ/ حازم محمد ✅
-15- أ/ أم معتز ✅
-16- أ/ يوسف إبراهيم ✅
-17- أ/ أبو الحسن عمر ✅
-18- أ/ أم يوسف ✅
-19- أ/ إسلام أبو بكرم ✅
-20- أ/ محمود حامد ✅
-21- أ/ أم نور ✅
-22- أ/ مصطفى علي خاطر ✅
-23- أ/ أم عمر ✅
-24- أ/ يوسف أيمن ✅
-25- أ/ عريب ✅
-26- أ/ أم أحمد ✅
-27- أ/ إسراء سالم ✅
-28- أ/ محمد خالد ✅
-29- أ/ أم عبد الرحمن ✅
-30- أ/ مصطفى علي ✅`;
+1- مشارك ١
+2- مشارك ٢ ✅
+3- مشارك ٣`;
 
 function normalizeDigits(text: string): string {
   const arabicIndic = '٠١٢٣٤٥٦٧٨٩';

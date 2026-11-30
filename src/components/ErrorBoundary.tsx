@@ -30,19 +30,19 @@ export class ErrorBoundary extends React.Component<
       return (
         <div
           dir="rtl"
-          className="min-h-screen bg-[#F6F5F0] flex items-center justify-center p-6 text-center"
+          className="min-h-screen bg-[#F6F5F0] dark:bg-[#080D0B] flex items-center justify-center p-6 text-center"
         >
-          <div className="max-w-md w-full bg-white border border-[#E5E2D8] rounded-2xl p-6 space-y-3 shadow-sm">
-            <h2 className="text-lg font-bold text-[#123D30]">
+          <div className="max-w-md w-full bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] rounded-2xl p-6 space-y-3 shadow-sm">
+            <h2 className="text-lg font-bold text-[#123D30] dark:text-[#D9B96E]">
               تعذر إتمام العملية
             </h2>
-            <p className="text-xs text-[#4B5852] leading-relaxed">
+            <p className="text-xs text-[#4B5852] dark:text-[#9CB0A6] leading-relaxed">
               حدث خطأ في الاتصال أو الصلاحيات أثناء حفظ البيانات. يرجى إعادة تحميل التطبيق والمحاولة مرة أخرى.
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-xl bg-[#123D30] text-white text-xs font-bold cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold cursor-pointer"
             >
               إعادة تحميل التطبيق
             </button>

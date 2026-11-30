@@ -9,21 +9,21 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="ختمة" />
     <meta name="author" content="محمد كرم" />
-    <title>مراجعة تطبيق ختمة | KHATMA App Review</title>
+    <title>ختمة | KHATMA — المصحف الشريف والتفسير والختمات</title>
     <meta
       name="description"
-      content="تطبيق ختمة الإسلامي: المصحف الإلكتروني، التفسير المعتمد، ١١١٧ حلقة للشيخ الشعراوي، مواقيت الصلاة والأذان، ومجموعات الختمة. جميع الحقوق محفوظة لـ محمد كرم."
+      content="تطبيق ختمة الإسلامي: المصحف الإلكتروني، التفسير المعتمد، ١١١٧ حلقة للشيخ الشعراوي، مواقيت الصلاة والأذان، ومجموعات الختمة. جميع الحقوق محفوظة © محمد كرم."
     />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="ar_AR" />
     <meta property="og:site_name" content="ختمة | KHATMA" />
-    <meta property="og:title" content="مراجعة تطبيق ختمة | KHATMA App Review" />
+    <meta property="og:title" content="ختمة | KHATMA — المصحف الشريف والتفسير والختمات" />
     <meta
       property="og:description"
-      content="تطبيق ختمة الإسلامي: المصحف الإلكتروني، التفسير المعتمد، ١١١٧ حلقة للشيخ الشعراوي، مواقيت الصلاة والأذان، ومجموعات الختمة. جميع الحقوق محفوظة لـ محمد كرم."
+      content="تطبيق ختمة الإسلامي: المصحف الإلكتروني، التفسير المعتمد، ١١١٧ حلقة للشيخ الشعراوي، مواقيت الصلاة والأذان، ومجموعات الختمة. جميع الحقوق محفوظة © محمد كرم."
     />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="مراجعة تطبيق ختمة | KHATMA App Review" />
+    <meta name="twitter:title" content="ختمة | KHATMA — المصحف الشريف والتفسير والختمات" />
     <meta
       name="twitter:description"
       content="تطبيق ختمة الإسلامي: المصحف الإلكتروني، التفسير المعتمد، ١١١٧ حلقة للشيخ الشعراوي، مواقيت الصلاة والأذان، ومجموعات الختمة."
@@ -34,7 +34,7 @@
       {
         "@context": "https://schema.org",
         "@type": "WebApplication",
-        "name": "مراجعة تطبيق ختمة | KHATMA App Review",
+        "name": "ختمة | KHATMA",
         "applicationCategory": "LifestyleApplication",
         "operatingSystem": "All",
         "inLanguage": "ar",
@@ -53,8 +53,21 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Cairo:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('khatma-theme-mode') || 'system';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          if (isDark) {
+            document.documentElement.classList.add('dark');
+            document.documentElement.style.colorScheme = 'dark';
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-[#F6F5F0] text-[#17201C] antialiased">
+  <body class="bg-[#F6F5F0] text-[#17201C] dark:bg-[#080D0B] dark:text-[#F1EDE2] antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

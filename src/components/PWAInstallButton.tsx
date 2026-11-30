@@ -29,34 +29,34 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D9B96E] bg-[#FAF6EC] hover:bg-[#F3EBD6] text-[#123D30] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D9B96E] bg-[#FAF6EC] dark:bg-[#1C2A23] hover:bg-[#F3EBD6] dark:hover:bg-[#24362D] text-[#123D30] dark:text-[#E5C97B] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Smartphone className="w-3.5 h-3.5" />
           <span>تثبيت على آيفون</span>
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-2xl bg-white border border-[#E5E2D8] p-5 shadow-xl space-y-3 text-right">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] p-5 shadow-xl space-y-3 text-right">
               <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-[#123D30]">تثبيت ختمة على الآيفون</h3>
+                <h3 className="text-base font-bold text-[#123D30] dark:text-[#D9B96E]">تثبيت ختمة على الآيفون</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  className="p-1 rounded-lg hover:bg-[#F6F5F0] text-[#5A6660] cursor-pointer"
+                  className="p-1 rounded-lg hover:bg-[#F6F5F0] dark:hover:bg-white/10 text-[#5A6660] dark:text-[#9CB0A6] cursor-pointer"
                   aria-label="إغلاق"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-              <ol className="space-y-2 text-sm text-[#3F4A45] list-decimal list-inside">
+              <ol className="space-y-2 text-sm text-[#3F4A45] dark:text-[#CBD7D1] list-decimal list-inside">
                 <li>اضغط على زر المشاركة (Share) أسفل متصفح Safari.</li>
                 <li>اختر <strong>«إضافة إلى الشاشة الرئيسية»</strong> ليظهر كتطبيق مستقل.</li>
               </ol>
               <button
                 type="button"
                 onClick={() => setShowIOSGuide(false)}
-                className="w-full rounded-xl bg-[#123D30] py-2.5 text-xs font-bold text-white hover:bg-[#0D3025] cursor-pointer"
+                className="w-full rounded-xl bg-[#123D30] dark:bg-[#D9B96E] py-2.5 text-xs font-bold text-white dark:text-[#0E1512] hover:bg-[#0D3025] dark:hover:bg-[#cca958] cursor-pointer"
               >
                 حسناً
               </button>

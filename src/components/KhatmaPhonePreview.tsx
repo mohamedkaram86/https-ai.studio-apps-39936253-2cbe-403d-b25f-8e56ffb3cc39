@@ -22,18 +22,27 @@ import {
   LogOut,
   Maximize2,
   MessageSquareText,
+  Monitor,
+  Moon,
   Plus,
   Send,
   Shield,
+  Sun,
   TrendingUp,
   User,
   Users,
   Volume2,
   X,
 } from 'lucide-react';
+import { ThemeMode, useTheme } from '../hooks/useTheme';
 import { MushafPdfPage } from './MushafPdfPage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InteractiveMushafReader } from './InteractiveMushafReader';
+import {
+  AdSenseBanner,
+  ensureAdSenseScriptLoaded,
+  getAdSenseConfig,
+} from './AdSenseBanner';
 import {
   ShaarawyPlayerControl,
   TafsirAndShaarawyView,
@@ -59,11 +68,11 @@ import {
   getStartPageForJuz,
   parseWhatsAppKhatmaText,
   SAMPLE_WHATSAPP_KHATMA_TEXT,
-  WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS,
 } from '../data/whatsappKhatma';
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   createGroupInFirestore,
+  joinPublicGroupInFirestore,
   markNotificationReadInFirestore,
   saveUserPrivateSettings,
   sendGroupNotificationInFirestore,
@@ -77,6 +86,13 @@ import {
 export type KhatmaTab = 'home' | 'quran' | 'groups' | 'progress' | 'profile';
 export type PreviewMode = 'enhanced' | 'original';
 
+interface GroupAssignmentItem {
+  juz: number;
+  assignee: string;
+  assigneeUid?: string;
+  completed: boolean;
+}
+
 interface GroupItem {
   id: string;
   name: string;
@@ -86,7 +102,7 @@ interface GroupItem {
   privacy: 'private' | 'public';
   members: string[];
   memberIds?: string[];
-  assignments: { juz: number; assignee: string; completed: boolean }[];
+  assignments: GroupAssignmentItem[];
   isCloud?: boolean;
 }
 
@@ -109,60 +125,15 @@ const FREQUENCY_LABEL: Record<GroupItem['frequency'], string> = {
   custom: 'مدة مخصصة',
 };
 
-function buildInitialAssignments(members: string[], completedCount: number) {
-  const result: { juz: number; assignee: string; completed: boolean }[] = [];
-  const base = Math.floor(30 / members.length);
-  const rem = 30 % members.length;
-  let juz = 1;
-  for (let i = 0; i < members.length && juz <= 30; i++) {
-    const count = base + (i < rem ? 1 : 0);
-    for (let j = 0; j < count; j++) {
-      result.push({
-        juz,
-        assignee: members[i],
-        completed: juz <= completedCount,
-      });
-      juz++;
+function buildOpenAssignments(founderName: string, founderUid: string): GroupAssignmentItem[] {
+  return Array.from({ length: 30 }, (_, idx) => {
+    const juz = idx + 1;
+    if (juz === 1) {
+      return { juz, assignee: founderName, assigneeUid: founderUid, completed: false };
     }
-  }
-  return result;
+    return { juz, assignee: 'متاح للحجز', assigneeUid: '', completed: false };
+  });
 }
-
-const INITIAL_GROUPS: GroupItem[] = [
-  {
-    id: 'grp_whatsapp_weekly',
-    name: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
-    founderName: 'أ/ أبو الحسن عمر',
-    frequency: 'weekly',
-    privacy: 'private',
-    members: WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS.map((a) => a.assignee),
-    assignments: WHATSAPP_WEEKLY_GROUP_ASSIGNMENTS.map((a) => ({ ...a })),
-  },
-  {
-    id: 'grp_family',
-    name: 'ختمة العائلة',
-    founderName: 'محمد كرم',
-    frequency: 'weekly',
-    privacy: 'private',
-    members: ['أنت', 'سارة', 'عمر', 'فاطمة', 'خالد', 'نورة'],
-    assignments: buildInitialAssignments(
-      ['أنت', 'سارة', 'عمر', 'فاطمة', 'خالد', 'نورة'],
-      18
-    ),
-  },
-  {
-    id: 'grp_friends',
-    name: 'ختمة الأصدقاء',
-    founderName: 'محمد كرم',
-    frequency: 'daily',
-    privacy: 'public',
-    members: ['أنت', 'يوسف', 'أحمد', 'بلال', 'طارق'],
-    assignments: buildInitialAssignments(
-      ['أنت', 'يوسف', 'أحمد', 'بلال', 'طارق'],
-      11
-    ),
-  },
-];
 
 export interface PhonePrayerProps {
   prayerData: PrayerTimesData | null;
@@ -213,12 +184,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   onGoogleSignIn,
   onFirebaseSignOut,
 }) => {
-  const [localSignedIn, setLocalSignedIn] = useState(true);
+  const { themeMode, setThemeMode, isDark, cycleTheme } = useTheme();
+  const [localSignedIn, setLocalSignedIn] = useState(false);
   const signedIn = standalone && firebaseUser !== undefined ? Boolean(firebaseUser) : localSignedIn;
+  const currentUserDisplayName =
+    firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || 'مستخدم ختمة';
   const [cloudGroups, setCloudGroups] = useState<GroupItem[]>([]);
-  const [cloudAssignments, setCloudAssignments] = useState<
-    Record<string, { juz: number; assignee: string; completed: boolean }[]>
-  >({});
+  const [cloudAssignments, setCloudAssignments] = useState<Record<string, GroupAssignmentItem[]>>({});
   const [cloudNotifications, setCloudNotifications] = useState<GroupNotification[]>([]);
   const [showPrayerSheet, setShowPrayerSheet] = useState(false);
   const [quranViewMode, setQuranViewMode] = useState<'electronic' | 'tafsir' | 'pdf'>('electronic');
@@ -235,10 +207,10 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [audioError, setAudioError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const lastAudioUrlRef = useRef<string>('');
-  const [bookmarks, setBookmarks] = useState<number[]>([1, 266]);
-  const [pagesReadSession, setPagesReadSession] = useState(4);
+  const [bookmarks, setBookmarks] = useState<number[]>([]);
+  const [pagesReadSession, setPagesReadSession] = useState(0);
   const [isExpandedReader, setIsExpandedReader] = useState(false);
-  const [localGroups, setLocalGroups] = useState<GroupItem[]>(INITIAL_GROUPS);
+  const [localGroups, setLocalGroups] = useState<GroupItem[]>([]);
   const groups = React.useMemo(() => {
     const mergedCloud = cloudGroups.map((cg) => ({
       ...cg,
@@ -248,15 +220,15 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   }, [cloudGroups, cloudAssignments, localGroups]);
   const [groupSubView, setGroupSubView] = useState<
     { type: 'list' } | { type: 'create' } | { type: 'detail'; groupId: string }
-  >({ type: 'detail', groupId: 'grp_whatsapp_weekly' });
+  >({ type: 'list' });
   const [detailLayout, setDetailLayout] = useState<'list' | 'grid'>('list');
 
   // Create group form state
-  const [createMode, setCreateMode] = useState<'manual' | 'whatsapp'>('whatsapp');
+  const [createMode, setCreateMode] = useState<'manual' | 'whatsapp'>('manual');
   const [whatsappInput, setWhatsappInput] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupFreq, setNewGroupFreq] = useState<GroupItem['frequency']>('weekly');
-  const [newGroupPrivacy, setNewGroupPrivacy] = useState<GroupItem['privacy']>('private');
+  const [newGroupPrivacy, setNewGroupPrivacy] = useState<GroupItem['privacy']>('public');
   const [formError, setFormError] = useState<string | null>(null);
 
   // Profile & Notification state
@@ -265,36 +237,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [showBookmarksSheet, setShowBookmarksSheet] = useState(false);
   const [showNotifInbox, setShowNotifInbox] = useState(false);
+  const [showPrivacySheet, setShowPrivacySheet] = useState(false);
   const [detailSection, setDetailSection] = useState<'parts' | 'alerts'>('parts');
   const [showSendNotifSheet, setShowSendNotifSheet] = useState(false);
   const [notifTargetMode, setNotifTargetMode] = useState<'pending' | 'all'>('pending');
   const [notifDraftText, setNotifDraftText] = useState(
-    'تذكير لطيف: اقترب موعد إغلاق الخاتمة الأسبوعية، نسأل الله لكم التيسير.'
+    'تذكير لطيف: نسأل الله لكم التيسير في إتمام ورد الختمة.'
   );
-  const [notifications, setNotifications] = useState<GroupNotification[]>([
-    {
-      id: 'n1',
-      groupId: 'grp_whatsapp_weekly',
-      groupName: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
-      title: 'تذكير بالختمة الأسبوعية',
-      body: 'تبقّى ٣ أجزاء فقط (الجزء ١ و ٢ و ١٠) وتكتمل الختمة بإذن الله.',
-      audienceLabel: 'المتبقون (٣ قراء)',
-      timeLabel: 'منذ ١٥ دقيقة',
-      read: false,
-      targetJuz: 1,
-    },
-    {
-      id: 'n2',
-      groupId: 'grp_whatsapp_weekly',
-      groupName: 'الخاتمة الأسبوعية · الشيخ أبو الحسن',
-      title: 'تم توثيق قراءة الجزء ٣ ✅',
-      body: 'أتم أ/ محمد كرم قراءة الجزء الثالث، بارك الله فيكم.',
-      audienceLabel: 'إشعار المجموعة',
-      timeLabel: 'منذ ساعة',
-      read: true,
-      targetJuz: 3,
-    },
-  ]);
+  const [notifications, setNotifications] = useState<GroupNotification[]>([]);
 
   const notify = (msg: string) => {
     setToastMsg(msg);
@@ -303,13 +253,39 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }, 2800);
   };
 
+  // Handle deep-link ?group=<id> parameter for shared group invitations
+  useEffect(() => {
+    const groupParam = new URLSearchParams(window.location.search).get('group')?.trim();
+    if (groupParam) {
+      setGroupSubView({ type: 'detail', groupId: groupParam });
+      onTabChange('groups');
+    }
+    // Run once on initial mount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Ensure AdSense Auto Ads script loads when VITE_ADSENSE_CLIENT_ID is configured
+  useEffect(() => {
+    const { clientId, isClientConfigured } = getAdSenseConfig();
+    if (isClientConfigured) {
+      ensureAdSenseScriptLoaded(clientId);
+    }
+  }, []);
+
   // Subscribe to Firebase Firestore when authenticated
   useEffect(() => {
     if (!firebaseUser) {
       setCloudGroups([]);
       setCloudAssignments({});
       setCloudNotifications([]);
+      setBookmarks([]);
+      setPagesReadSession(0);
       return;
+    }
+
+    const inviteGroupId = new URLSearchParams(window.location.search).get('group')?.trim();
+    if (inviteGroupId) {
+      joinPublicGroupInFirestore(inviteGroupId, firebaseUser).catch(() => {});
     }
 
     const unsubSettings = subscribeUserPrivateSettings(firebaseUser.uid, (s) => {
@@ -358,6 +334,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
         [activeCloudGroupId]: items.map((i) => ({
           juz: i.juz,
           assignee: i.assignee,
+          assigneeUid: i.assigneeUid,
           completed: i.completed,
         })),
       }));
@@ -491,16 +468,21 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
   };
 
   // Computed stats for ProgressScreen
-  const isCurrentUserAssignee = (assignee: string) =>
-    assignee === 'أنت' || assignee.includes('محمد كرم');
+  const isCurrentUserAssignee = (item: { assignee: string; assigneeUid?: string }) =>
+    Boolean(
+      (item.assigneeUid && firebaseUser?.uid && item.assigneeUid === firebaseUser.uid) ||
+        (signedIn &&
+          ((firebaseUser?.displayName && item.assignee === firebaseUser.displayName) ||
+            item.assignee === currentUserDisplayName))
+    );
 
   const completedJuzByUser = groups.reduce(
     (sum, g) =>
-      sum + g.assignments.filter((a) => isCurrentUserAssignee(a.assignee) && a.completed).length,
+      sum + g.assignments.filter((a) => isCurrentUserAssignee(a) && a.completed).length,
     0
   );
-  const completedKhatmas = groups.filter((g) =>
-    g.assignments.every((a) => a.completed)
+  const completedKhatmas = groups.filter(
+    (g) => g.assignments.length > 0 && g.assignments.every((a) => a.completed)
   ).length;
 
   const handleToggleBookmark = () => {
@@ -535,13 +517,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     }
 
     if (!signedIn) {
-      setFormError('يرجى تسجيل الدخول بحساب Google من تبويب «حسابي» لحفظ المجموعة في Firebase.');
+      setFormError('يرجى تسجيل الدخول بحساب Google أولاً لإنشاء المجموعة وحفظها في Firebase.');
       return;
     }
 
     if (createMode === 'whatsapp') {
       if (!whatsappInput.trim()) {
-        setFormError('يرجى لصق رسالة الختمة من واتساب أو الضغط على «تعبئة مثال».');
+        setFormError('يرجى لصق رسالة الختمة من واتساب أولاً.');
         return;
       }
       const parsed = parseWhatsAppKhatmaText(whatsappInput);
@@ -572,7 +554,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       const created: GroupItem = {
         id: newId,
         name: groupName,
-        founderName: 'محمد كرم',
+        founderName: currentUserDisplayName,
         frequency: parsed.frequency,
         privacy: newGroupPrivacy,
         members: uniqueMembers,
@@ -592,9 +574,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       return;
     }
 
-    const founderDisplay = firebaseUser?.displayName || 'محمد كرم';
-    const members = [founderDisplay, 'عضو ٢', 'عضو ٣', 'عضو ٤', 'عضو ٥'];
-    const initialAssign = buildInitialAssignments(members, 0);
+    const founderDisplay = currentUserDisplayName;
+    const initialAssign = buildOpenAssignments(founderDisplay, firebaseUser?.uid || 'local_user');
 
     if (firebaseUser) {
       const cloudId = await createGroupInFirestore({
@@ -617,13 +598,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       founderName: founderDisplay,
       frequency: newGroupFreq,
       privacy: newGroupPrivacy,
-      members,
+      members: [founderDisplay],
       assignments: initialAssign,
     };
     setLocalGroups((prev) => [created, ...prev]);
     setNewGroupName('');
     setGroupSubView({ type: 'detail', groupId: newId });
-    notify(`تم إنشاء «${created.name}» وتوزيع الأجزاء الثلاثين`);
+    notify(`تم إنشاء «${created.name}» وتجهيز الأجزاء الثلاثين للحجز`);
   };
 
   const handleToggleJuz = async (groupId: string, juzNumber: number) => {
@@ -631,18 +612,31 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     const targetItem = targetGroup?.assignments.find((a) => a.juz === juzNumber);
     if (!targetGroup || !targetItem) return;
 
-    if (
-      !targetGroup.isCloud &&
-      !isCurrentUserAssignee(targetItem.assignee) &&
-      groupId !== 'grp_whatsapp_weekly'
-    ) {
-      notify(`الجزء ${juzNumber} مسند إلى ${targetItem.assignee} (تتحقق القواعد من userId)`);
+    const isFounder = Boolean(firebaseUser && targetGroup.founderId === firebaseUser.uid);
+    const isUnclaimed = !targetItem.assigneeUid && (targetItem.assignee === 'متاح للحجز' || targetItem.assignee === 'بانتظار الإسناد');
+    const canModify =
+      isFounder ||
+      isCurrentUserAssignee(targetItem) ||
+      isUnclaimed;
+
+    if (!canModify && !targetGroup.isCloud) {
+      notify(`الجزء ${juzNumber} مسند إلى ${targetItem.assignee}`);
       return;
     }
 
     const becomingCompleted = !targetItem.completed;
     const nextAssignments = targetGroup.assignments.map((a) =>
-      a.juz === juzNumber ? { ...a, completed: becomingCompleted } : a
+      a.juz === juzNumber
+        ? {
+            ...a,
+            assignee:
+              isUnclaimed || (isFounder && a.assignee === 'متاح للحجز')
+                ? currentUserDisplayName
+                : a.assignee,
+            assigneeUid: firebaseUser?.uid || a.assigneeUid,
+            completed: becomingCompleted,
+          }
+        : a
     );
     const nextDoneCount = nextAssignments.filter((a) => a.completed).length;
 
@@ -662,7 +656,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           totalParts: 30,
         },
         juzNumber,
-        assigneeName: targetItem.assignee,
+        assigneeName: isUnclaimed ? currentUserDisplayName : targetItem.assignee,
         nextCompleted: becomingCompleted,
         nextDoneCount,
       });
@@ -679,8 +673,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     );
 
     if (becomingCompleted && !isOriginal) {
-      const readerName =
-        targetItem.assignee === 'أنت' ? 'محمد كرم' : targetItem.assignee;
+      const readerName = currentUserDisplayName;
       const founderAlert: GroupNotification = {
         id: `n_done_${Date.now()}`,
         groupId: targetGroup.id,
@@ -767,20 +760,20 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
     <div
       className={
         standalone
-          ? 'min-h-[100dvh] h-[100dvh] w-full bg-[#EFECE3] flex justify-center'
+          ? 'min-h-[100dvh] h-[100dvh] w-full bg-[#EFECE3] dark:bg-[#080D0B] flex justify-center transition-colors'
           : 'flex flex-col items-center'
       }
     >
       {/* Mode switcher (review preview only) */}
       {!standalone && (
-        <div className="w-full max-w-[380px] mb-3 flex items-center justify-between gap-2 bg-white border border-[#E5E2D8] rounded-xl p-1">
+        <div className="w-full max-w-[380px] mb-3 flex items-center justify-between gap-2 bg-white dark:bg-[#15201B] border border-[#E5E2D8] dark:border-[#24352D] rounded-xl p-1">
           <button
             type="button"
             onClick={() => onPreviewModeChange('enhanced')}
             className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
               previewMode === 'enhanced'
-                ? 'bg-[#123D30] text-white'
-                : 'text-[#4B5852] hover:text-[#17201C]'
+                ? 'bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512]'
+                : 'text-[#4B5852] dark:text-[#9CB0A6] hover:text-[#17201C] dark:hover:text-[#F1EDE2]'
             }`}
           >
             المعاينة التفاعلية (المُحسّنة)
@@ -793,8 +786,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             }}
             className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
               previewMode === 'original'
-                ? 'bg-[#123D30] text-white'
-                : 'text-[#4B5852] hover:text-[#17201C]'
+                ? 'bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512]'
+                : 'text-[#4B5852] dark:text-[#9CB0A6] hover:text-[#17201C] dark:hover:text-[#F1EDE2]'
             }`}
           >
             الوضع الأصلي (الكود المرفق)
@@ -806,21 +799,45 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       <div
         className={
           standalone
-            ? 'relative w-full sm:max-w-[560px] h-[100dvh] bg-[#F8F7F1] sm:border-x sm:border-[#DCD7C9] sm:shadow-sm overflow-hidden flex flex-col'
-            : 'relative w-full max-w-[380px] h-[720px] bg-[#F8F7F1] rounded-[36px] border-[8px] border-[#1B2622] shadow-xl overflow-hidden flex flex-col'
+            ? 'relative w-full sm:max-w-[560px] h-[100dvh] bg-[#F8F7F1] dark:bg-[#0E1512] sm:border-x sm:border-[#DCD7C9] dark:sm:border-[#1E2B25] sm:shadow-sm overflow-hidden flex flex-col transition-colors'
+            : 'relative w-full max-w-[380px] h-[720px] bg-[#F8F7F1] dark:bg-[#0E1512] rounded-[36px] border-[8px] border-[#1B2622] shadow-xl overflow-hidden flex flex-col transition-colors'
         }
       >
         {/* Top App Bar */}
         {standalone ? (
-          <header className="bg-[#123D30] text-white px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
+          <header className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 border-b border-white/10">
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-[#D9B96E]/20 border border-[#D9B96E]/50 flex items-center justify-center text-[#D9B96E] shrink-0">
-                <BookOpen className="w-4 h-4" />
-              </div>
+              <img
+                src="/pwa-192x192.png"
+                alt="شعار تطبيق ختمة"
+                className="w-8 h-8 rounded-xl object-cover shadow-xs shrink-0"
+                referrerPolicy="no-referrer"
+              />
               <span className="font-bold text-sm tracking-wide truncate">ختمة | KHATMA</span>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={cycleTheme}
+                title={
+                  themeMode === 'system'
+                    ? 'المظهر: تلقائي حسب النظام (اضغط للتبديل)'
+                    : themeMode === 'dark'
+                    ? 'المظهر: الوضع الليلي (اضغط للتبديل)'
+                    : 'المظهر: الوضع الفاتح (اضغط للتبديل)'
+                }
+                aria-label="تبديل المظهر"
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-[#D9B96E] transition-colors cursor-pointer shrink-0"
+              >
+                {themeMode === 'system' ? (
+                  <Monitor className="w-4 h-4" />
+                ) : isDark ? (
+                  <Moon className="w-4 h-4" />
+                ) : (
+                  <Sun className="w-4 h-4" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowPrayerSheet(true)}
@@ -837,7 +854,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             </div>
           </header>
         ) : (
-          <div className="bg-[#123D30] text-white px-5 pt-2.5 pb-1 flex items-center justify-between text-[11px] opacity-90 shrink-0">
+          <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-5 pt-2.5 pb-1 flex items-center justify-between text-[11px] opacity-90 shrink-0">
             <span className="tabular-nums font-mono">02:10</span>
             <span className="font-semibold tracking-wide">ختمة | KHATMA</span>
             <span className="tabular-nums text-[10px]">RTL · AR</span>
@@ -868,14 +885,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             <div className="p-4 space-y-4">
               {/* Header row */}
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-[#123D30] flex items-center justify-center text-white shrink-0">
+                <div className="w-10 h-10 rounded-full bg-[#123D30] dark:bg-[#193B2F] flex items-center justify-center text-white dark:text-[#D9B96E] shrink-0">
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs text-black/55">السلام عليكم</p>
-                  <h3 className="text-base font-bold text-[#17201C] truncate">
+                  <p className="text-xs text-black/55 dark:text-[#9CB0A6]">السلام عليكم</p>
+                  <h3 className="text-base font-bold text-[#17201C] dark:text-[#F1EDE2] truncate">
                     {!isOriginal && signedIn
-                      ? `مرحباً بك، ${firebaseUser?.displayName || 'محمد'}`
+                      ? `مرحباً بك، ${currentUserDisplayName}`
                       : 'مرحباً بك في ختمة'}
                   </h3>
                 </div>
@@ -888,7 +905,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     }
                     setShowNotifInbox(true);
                   }}
-                  className="relative w-10 h-10 rounded-full hover:bg-black/5 flex items-center justify-center text-[#17201C] cursor-pointer"
+                  className="relative w-10 h-10 rounded-full hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                   aria-label="التنبيهات"
                 >
                   <Bell className="w-5 h-5" />
@@ -901,18 +918,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               </div>
 
               {/* Ayah of the Day Card */}
-              <div className="bg-[#123D30] rounded-[22px] p-5 text-white">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] border border-transparent dark:border-[#24352D] rounded-[22px] p-5 text-white">
                 <p className="text-xs font-bold text-[#D9B96E]">آية اليوم</p>
-                <p className="font-quran text-2xl leading-[1.9] text-center my-4">
+                <p className="font-quran text-2xl leading-[1.9] text-center my-4 text-[#FFFCF4]">
                   ﴿ وَهُوَ مَعَكُمْ أَيْنَ مَا كُنْتُمْ ﴾
                 </p>
                 <p className="text-xs text-white/75">سورة الحديد – 4</p>
               </div>
 
               {/* Continue Reading Card */}
-              <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-4 space-y-2.5">
-                <h4 className="font-bold text-sm text-[#17201C]">تابع قراءتك</h4>
-                <p className="text-xs text-black/60 leading-relaxed">
+              <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-4 space-y-2.5">
+                <h4 className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">تابع قراءتك</h4>
+                <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
                   {isOriginal
                     ? 'ابدأ من آخر موضع حفظته في المصحف.'
                     : `آخر موضع محفوظ: صفحة ${quranPage} · سورة ${activeSurah.name}.`}
@@ -926,7 +943,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     }
                     onTabChange('quran');
                   }}
-                  className="inline-flex items-center gap-2 bg-[#123D30] text-white text-xs font-semibold px-4 py-2.5 rounded-full hover:bg-[#0E3127] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold px-4 py-2.5 rounded-full hover:bg-[#0E3127] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
                 >
                   <BookOpen className="w-4 h-4" />
                   <span>متابعة القراءة</span>
@@ -935,7 +952,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
               {/* Quick Space */}
               <div className="space-y-2.5">
-                <h4 className="font-bold text-sm text-[#17201C]">مساحتك القرآنية</h4>
+                <h4 className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">مساحتك القرآنية</h4>
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
                     type="button"
@@ -946,11 +963,11 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       }
                       onTabChange('groups');
                     }}
-                    className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                    className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-3.5 text-right hover:border-[#123D30]/40 dark:hover:border-[#D9B96E]/50 transition-colors cursor-pointer"
                   >
-                    <Users className="w-6 h-6 text-[#123D30] mb-2" />
-                    <p className="font-bold text-xs text-[#17201C]">ختمة جماعية</p>
-                    <p className="text-[11px] text-black/55 mt-0.5">شارك أصدقاءك</p>
+                    <Users className="w-6 h-6 text-[#123D30] dark:text-[#D9B96E] mb-2" />
+                    <p className="font-bold text-xs text-[#17201C] dark:text-[#F1EDE2]">ختمة جماعية</p>
+                    <p className="text-[11px] text-black/55 dark:text-[#9CB0A6] mt-0.5">شارك أصدقاءك</p>
                   </button>
 
                   <button
@@ -962,11 +979,11 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       }
                       setShowBookmarksSheet(true);
                     }}
-                    className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                    className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-3.5 text-right hover:border-[#123D30]/40 dark:hover:border-[#D9B96E]/50 transition-colors cursor-pointer"
                   >
-                    <Bookmark className="w-6 h-6 text-[#123D30] mb-2" />
-                    <p className="font-bold text-xs text-[#17201C]">علاماتي</p>
-                    <p className="text-[11px] text-black/55 mt-0.5">
+                    <Bookmark className="w-6 h-6 text-[#123D30] dark:text-[#D9B96E] mb-2" />
+                    <p className="font-bold text-xs text-[#17201C] dark:text-[#F1EDE2]">علاماتي</p>
+                    <p className="text-[11px] text-black/55 dark:text-[#9CB0A6] mt-0.5">
                       {isOriginal ? 'مواضع محفوظة' : `${bookmarks.length} مواضع محفوظة`}
                     </p>
                   </button>
@@ -977,24 +994,24 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPrayerSheet(true)}
-                      className="w-full bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 text-right hover:border-[#123D30] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                      className="w-full bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-3.5 text-right hover:border-[#123D30] dark:hover:border-[#D9B96E]/60 transition-colors flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center shrink-0">
+                        <div className="w-10 h-10 rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center shrink-0">
                           <Clock className="w-5 h-5" />
                         </div>
                         <div className="min-w-0">
-                          <p className="font-bold text-xs text-[#123D30]">
+                          <p className="font-bold text-xs text-[#123D30] dark:text-[#E5C97B]">
                             مواقيت الصلاة والأذان
                           </p>
-                          <p className="text-[11px] text-[#4B5852] mt-0.5 truncate tabular-nums">
+                          <p className="text-[11px] text-[#4B5852] dark:text-[#9CB0A6] mt-0.5 truncate tabular-nums">
                             {prayerProps.nextPrayer
                               ? `${prayerProps.nextPrayer.nextLabel} ${prayerProps.nextPrayer.nextTimeFormatted} · متبقي ${prayerProps.nextPrayer.countdownArabic}`
                               : 'عرض المواقيت وتشغيل الأذان'}
                           </p>
                         </div>
                       </div>
-                      <ChevronLeft className="w-4 h-4 text-[#123D30] shrink-0" />
+                      <ChevronLeft className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E] shrink-0" />
                     </button>
 
                     <button
@@ -1003,22 +1020,22 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         setQuranViewMode('tafsir');
                         onTabChange('quran');
                       }}
-                      className="w-full bg-[#F4EFE0] rounded-[18px] border border-[#D9B96E] p-3.5 text-right hover:border-[#123D30] transition-colors flex items-center justify-between gap-3 cursor-pointer"
+                      className="w-full bg-[#F4EFE0] dark:bg-[#1A2620] rounded-[18px] border border-[#D9B96E] dark:border-[#3B3422] p-3.5 text-right hover:border-[#123D30] dark:hover:border-[#D9B96E] transition-colors flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-full bg-[#123D30] text-[#D9B96E] flex items-center justify-center shrink-0">
+                        <div className="w-10 h-10 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-[#D9B96E] dark:text-[#0E1512] flex items-center justify-center shrink-0">
                           <Headphones className="w-5 h-5" />
                         </div>
                         <div className="min-w-0">
-                          <p className="font-bold text-xs text-[#123D30]">
+                          <p className="font-bold text-xs text-[#123D30] dark:text-[#E5C97B]">
                             حلقات الشيخ الشعراوي والتفسير
                           </p>
-                          <p className="text-[11px] text-[#4B5852] mt-0.5 truncate">
+                          <p className="text-[11px] text-[#4B5852] dark:text-[#9CB0A6] mt-0.5 truncate">
                             ١١١٧ حلقة صوتية كاملة + ٩ كتب تفسير
                           </p>
                         </div>
                       </div>
-                      <ChevronLeft className="w-4 h-4 text-[#123D30] shrink-0" />
+                      <ChevronLeft className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E] shrink-0" />
                     </button>
                   </div>
                 )}
@@ -1030,7 +1047,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           {activeTab === 'quran' && (
             <div className="flex flex-col min-h-full">
               {/* AppBar */}
-              <div className="bg-[#123D30] text-white px-4 py-3 flex items-center justify-between shrink-0">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 flex items-center justify-between shrink-0 border-b border-transparent dark:border-[#1E2B25]">
                 <div className="min-w-0">
                   <h3 className="font-bold text-base leading-tight">المصحف الشريف</h3>
                   {!isOriginal && (
@@ -1073,14 +1090,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
               <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
                 {/* Segmented control */}
-                <div className="grid grid-cols-3 bg-[#ECE9DF] p-1 rounded-full shrink-0 gap-0.5">
+                <div className="grid grid-cols-3 bg-[#ECE9DF] dark:bg-[#15201B] p-1 rounded-full shrink-0 gap-0.5 border border-transparent dark:border-[#24352D]">
                   <button
                     type="button"
                     onClick={() => setQuranViewMode('electronic')}
                     className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                       quranViewMode === 'electronic'
-                        ? 'bg-white text-[#123D30] shadow-xs'
-                        : 'text-[#4B5852]'
+                        ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                        : 'text-[#4B5852] dark:text-[#9CB0A6]'
                     }`}
                   >
                     <FileText className="w-3 h-3 shrink-0" />
@@ -1091,8 +1108,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     onClick={() => setQuranViewMode('tafsir')}
                     className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                       quranViewMode === 'tafsir'
-                        ? 'bg-white text-[#123D30] shadow-xs'
-                        : 'text-[#4B5852]'
+                        ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                        : 'text-[#4B5852] dark:text-[#9CB0A6]'
                     }`}
                   >
                     <BookOpenText className="w-3 h-3 shrink-0" />
@@ -1103,8 +1120,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     onClick={() => setQuranViewMode('pdf')}
                     className={`py-1.5 px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                       quranViewMode === 'pdf'
-                        ? 'bg-white text-[#123D30] shadow-xs'
-                        : 'text-[#4B5852]'
+                        ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                        : 'text-[#4B5852] dark:text-[#9CB0A6]'
                     }`}
                   >
                     <BookOpen className="w-3 h-3 shrink-0" />
@@ -1122,17 +1139,17 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         handleSelectSurah(surahNum, false);
                       }}
                       aria-label="اختر السورة"
-                      className="flex-1 min-w-0 bg-white border border-[#DCD7C9] rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                      className="flex-1 min-w-0 bg-white dark:bg-[#15201B] border border-[#DCD7C9] dark:border-[#24352D] rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                     >
                       {SURAH_INDEX.map((s) => (
-                        <option key={s.number} value={s.number}>
+                        <option key={s.number} value={s.number} className="dark:bg-[#15201B] dark:text-[#F1EDE2]">
                           {s.number}. سورة {s.name} (ص {s.startPage})
                         </option>
                       ))}
                     </select>
                     {quranViewMode === 'pdf' && (
-                      <div className="flex items-center gap-1 bg-white border border-[#DCD7C9] rounded-xl px-2 py-1 shrink-0">
-                        <span className="text-[11px] text-[#5A6660]">ص</span>
+                      <div className="flex items-center gap-1 bg-white dark:bg-[#15201B] border border-[#DCD7C9] dark:border-[#24352D] rounded-xl px-2 py-1 shrink-0">
+                        <span className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6]">ص</span>
                         <input
                           type="number"
                           min={1}
@@ -1145,7 +1162,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                             }
                           }}
                           aria-label="رقم الصفحة"
-                          className="w-11 text-center text-xs font-bold tabular-nums text-[#123D30] focus:outline-none"
+                          className="w-11 text-center text-xs font-bold tabular-nums text-[#123D30] dark:text-[#E5C97B] bg-transparent focus:outline-none"
                         />
                       </div>
                     )}
@@ -1153,28 +1170,28 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 )}
 
                 {/* Reading Surface */}
-                <div className="flex-1 bg-[#FFFCF4] border border-[#D9B96E] rounded-2xl p-2 flex flex-col items-center justify-center text-center min-h-[380px]">
+                <div className="flex-1 bg-[#FFFCF4] dark:bg-[#111A16] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl p-2 flex flex-col items-center justify-center text-center min-h-[380px]">
                   {quranViewMode === 'pdf' ? (
                     isOriginal ? (
                       <div className="space-y-2.5 p-3">
-                        <div className="w-12 h-12 rounded-full bg-[#123D30]/8 mx-auto flex items-center justify-center text-[#123D30]">
+                        <div className="w-12 h-12 rounded-full bg-[#123D30]/8 dark:bg-white/10 mx-auto flex items-center justify-center text-[#123D30] dark:text-[#D9B96E]">
                           <BookOpen className="w-6 h-6" />
                         </div>
-                        <p className="text-sm font-semibold text-[#17201C]">
+                        <p className="text-sm font-semibold text-[#17201C] dark:text-[#F1EDE2]">
                           لم تتم إضافة صور صفحات المصحف بعد
                         </p>
-                        <p className="text-xs text-black/55 tabular-nums">صفحة {quranPage} من 604</p>
+                        <p className="text-xs text-black/55 dark:text-[#9CB0A6] tabular-nums">صفحة {quranPage} من 604</p>
                       </div>
                     ) : (
                       <MushafPdfPage page={quranPage} className="min-h-[360px]" />
                     )
                   ) : isOriginal ? (
                     <div className="space-y-3 p-4">
-                      <p className="text-base font-bold text-[#123D30]">المصحف النصي</p>
-                      <p className="text-sm leading-loose text-[#17201C]">
+                      <p className="text-base font-bold text-[#123D30] dark:text-[#D9B96E]">المصحف النصي</p>
+                      <p className="text-sm leading-loose text-[#17201C] dark:text-[#F1EDE2]">
                         سيظهر هنا النص العثماني المعتمد بعد إضافة حزمة القرآن المراجعة.
                       </p>
-                      <p className="text-[11px] text-black/55 leading-relaxed">
+                      <p className="text-[11px] text-black/55 dark:text-[#9CB0A6] leading-relaxed">
                         هذا موضع مخصص للمحتوى القرآني الموثق، وليس نصاً قرآنياً تجريبياً.
                       </p>
                     </div>
@@ -1218,19 +1235,19 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       type="button"
                       disabled={quranPage <= 1}
                       onClick={() => jumpToPage(quranPage - 1)}
-                      className="w-9 h-9 rounded-full hover:bg-black/5 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] disabled:opacity-30 flex items-center justify-center cursor-pointer"
                       aria-label="الصفحة السابقة"
                     >
                       <ChevronRight className="w-5 h-5" />
                     </button>
-                    <span className="text-xs font-semibold tabular-nums text-[#17201C]">
+                    <span className="text-xs font-semibold tabular-nums text-[#17201C] dark:text-[#F1EDE2]">
                       صفحة {quranPage} من {maxPages}
                     </span>
                     <button
                       type="button"
                       disabled={quranPage >= maxPages}
                       onClick={() => jumpToPage(quranPage + 1)}
-                      className="w-9 h-9 rounded-full hover:bg-black/5 disabled:opacity-30 flex items-center justify-center cursor-pointer"
+                      className="w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] disabled:opacity-30 flex items-center justify-center cursor-pointer"
                       aria-label="الصفحة التالية"
                     >
                       <ChevronLeft className="w-5 h-5" />
@@ -1242,19 +1259,19 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       type="button"
                       disabled={surahNumber <= 1}
                       onClick={() => handleSelectSurah(Math.max(1, surahNumber - 1), false)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 disabled:opacity-30 text-xs font-semibold text-[#123D30] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 text-xs font-semibold text-[#123D30] dark:text-[#E5C97B] cursor-pointer"
                     >
                       <ChevronRight className="w-4 h-4" />
                       <span>السورة السابقة</span>
                     </button>
-                    <span className="text-[11px] font-semibold tabular-nums text-[#5A6660]">
+                    <span className="text-[11px] font-semibold tabular-nums text-[#5A6660] dark:text-[#9CB0A6]">
                       سورة {surahNumber} / 114
                     </span>
                     <button
                       type="button"
                       disabled={surahNumber >= 114}
                       onClick={() => handleSelectSurah(Math.min(114, surahNumber + 1), false)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 disabled:opacity-30 text-xs font-semibold text-[#123D30] cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 text-xs font-semibold text-[#123D30] dark:text-[#E5C97B] cursor-pointer"
                     >
                       <span>السورة التالية</span>
                       <ChevronLeft className="w-4 h-4" />
@@ -1269,7 +1286,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           {activeTab === 'groups' && (
             <div className="flex flex-col h-full">
               {/* AppBar */}
-              <div className="bg-[#123D30] text-white px-4 py-3 flex items-center gap-2 shrink-0">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 flex items-center gap-2 shrink-0 border-b border-transparent dark:border-[#1E2B25]">
                 {groupSubView.type !== 'list' && (
                   <button
                     type="button"
@@ -1296,76 +1313,138 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               {groupSubView.type === 'list' && (
                 <div className="p-4 space-y-3 pb-20 relative">
                   <div>
-                    <h4 className="font-bold text-base text-[#17201C]">
+                    <h4 className="font-bold text-base text-[#17201C] dark:text-[#F1EDE2]">
                       اجتمعوا على قراءة القرآن الكريم
                     </h4>
-                    <p className="text-xs text-black/60 mt-1">
+                    <p className="text-xs text-black/60 dark:text-[#9CB0A6] mt-1">
                       أنشئ مجموعة للعائلة أو الأصدقاء ووزّع الأجزاء بسهولة.
                     </p>
                   </div>
 
-                  {groups.map((grp) => {
-                    const done = grp.assignments.filter((a) => a.completed).length;
-                    const pct = Math.round((done / 30) * 100);
-                    return (
+                  {!signedIn ? (
+                    <div className="bg-white dark:bg-[#15201B] rounded-[20px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center space-y-3">
+                      <div className="w-12 h-12 mx-auto rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center">
+                        <Users className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
+                          سجّل الدخول لعرض وإنشاء ختماتك
+                        </p>
+                        <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
+                          تُحفظ مجموعات الختمة والأجزاء والأسماء بشكل خاص وآمن على حسابك في Google وFirebase.
+                        </p>
+                      </div>
+                      {standalone && onGoogleSignIn ? (
+                        <button
+                          type="button"
+                          onClick={() => onGoogleSignIn().catch(() => {})}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>تسجيل الدخول بحساب Google</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setLocalSignedIn(true)}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>تسجيل الدخول</span>
+                        </button>
+                      )}
+                    </div>
+                  ) : groups.length === 0 ? (
+                    <div className="bg-white dark:bg-[#15201B] rounded-[20px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center space-y-3">
+                      <div className="w-12 h-12 mx-auto rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center">
+                        <Users className="w-6 h-6" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
+                          لا توجد مجموعات ختمة بعد
+                        </p>
+                        <p className="text-xs text-black/60 dark:text-[#9CB0A6] leading-relaxed">
+                          ابدأ بإنشاء ختمة جديدة الآن وشارك رابط الدعوة مع عائلتك أو أصدقائك.
+                        </p>
+                      </div>
                       <button
-                        key={grp.id}
                         type="button"
                         onClick={() => {
-                          if (isOriginal) {
-                            notify(
-                              'في الكود الأصلي: بطاقات المجموعات ثابتة ولا تفتح شاشة التفاصيل.'
-                            );
-                            return;
-                          }
-                          setGroupSubView({ type: 'detail', groupId: grp.id });
+                          setFormError(null);
+                          setGroupSubView({ type: 'create' });
                         }}
-                        className="w-full text-right bg-white rounded-[18px] border border-[#EAE7DE] p-4 space-y-3 hover:border-[#123D30]/40 transition-colors cursor-pointer"
+                        className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
                       >
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center shrink-0">
-                            <Users className="w-5 h-5" />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <p className="font-bold text-sm text-[#17201C] truncate">
-                              {grp.name}
-                            </p>
-                            <p className="text-xs text-black/55">
-                              {FREQUENCY_LABEL[grp.frequency]} ·{' '}
-                              <span className="tabular-nums">{grp.members.length} أعضاء</span>
-                            </p>
-                          </div>
-                          <ChevronLeft className="w-4 h-4 text-black/45 shrink-0" />
-                        </div>
-                        <div>
-                          <div className="h-1.5 w-full bg-[#E8E5DC] rounded-full overflow-hidden">
-                            <div
-                              className="h-full bg-[#123D30] transition-all"
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <p className="text-[11px] text-black/55 mt-1.5 tabular-nums">
-                            {pct}% مكتمل ({done} / 30 جزء)
-                          </p>
-                        </div>
+                        <Plus className="w-4 h-4" />
+                        <span>إنشاء ختمة جديدة</span>
                       </button>
-                    );
-                  })}
+                    </div>
+                  ) : (
+                    groups.map((grp) => {
+                      const done = grp.assignments.filter((a) => a.completed).length;
+                      const pct = Math.round((done / 30) * 100);
+                      return (
+                        <button
+                          key={grp.id}
+                          type="button"
+                          onClick={() => {
+                            if (isOriginal) {
+                              notify(
+                                'في الكود الأصلي: بطاقات المجموعات ثابتة ولا تفتح شاشة التفاصيل.'
+                              );
+                              return;
+                            }
+                            setGroupSubView({ type: 'detail', groupId: grp.id });
+                          }}
+                          className="w-full text-right bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-4 space-y-3 hover:border-[#123D30]/40 dark:hover:border-[#D9B96E]/50 transition-colors cursor-pointer"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center shrink-0">
+                              <Users className="w-5 h-5" />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2] truncate">
+                                {grp.name}
+                              </p>
+                              <p className="text-xs text-black/55 dark:text-[#9CB0A6]">
+                                {FREQUENCY_LABEL[grp.frequency]} ·{' '}
+                                <span className="tabular-nums">{grp.members.length} أعضاء</span>
+                              </p>
+                            </div>
+                            <ChevronLeft className="w-4 h-4 text-black/45 dark:text-[#9CB0A6] shrink-0" />
+                          </div>
+                          <div>
+                            <div className="h-1.5 w-full bg-[#E8E5DC] dark:bg-[#24352D] rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-[#123D30] dark:bg-[#D9B96E] transition-all"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <p className="text-[11px] text-black/55 dark:text-[#9CB0A6] mt-1.5 tabular-nums">
+                              {pct}% مكتمل ({done} / 30 جزء)
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
 
                   {/* Floating Action Button */}
-                  <div className="sticky bottom-3 flex justify-end pt-2 pointer-events-none">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormError(null);
-                        setGroupSubView({ type: 'create' });
-                      }}
-                      className="pointer-events-auto inline-flex items-center gap-2 bg-[#123D30] text-white text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg hover:bg-[#0D3025] transition-colors cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>إنشاء ختمة</span>
-                    </button>
-                  </div>
+                  {signedIn && (
+                    <div className="sticky bottom-3 flex justify-end pt-2 pointer-events-none">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormError(null);
+                          setGroupSubView({ type: 'create' });
+                        }}
+                        className="pointer-events-auto inline-flex items-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold px-4 py-3 rounded-2xl shadow-lg hover:bg-[#0D3025] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>إنشاء ختمة</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1373,7 +1452,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               {groupSubView.type === 'create' && (
                 <form onSubmit={handleCreateGroupSubmit} className="p-4 space-y-3.5">
                   {!isOriginal && (
-                    <div className="grid grid-cols-2 bg-[#ECE9DF] p-1 rounded-full">
+                    <div className="grid grid-cols-2 bg-[#ECE9DF] dark:bg-[#15201B] p-1 rounded-full border border-transparent dark:border-[#24352D]">
                       <button
                         type="button"
                         onClick={() => {
@@ -1382,8 +1461,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         }}
                         className={`py-1.5 px-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                           createMode === 'whatsapp'
-                            ? 'bg-white text-[#123D30] shadow-xs'
-                            : 'text-[#4B5852]'
+                            ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                            : 'text-[#4B5852] dark:text-[#9CB0A6]'
                         }`}
                       >
                         <MessageSquareText className="w-3.5 h-3.5" />
@@ -1397,8 +1476,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         }}
                         className={`py-1.5 px-2.5 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                           createMode === 'manual'
-                            ? 'bg-white text-[#123D30] shadow-xs'
-                            : 'text-[#4B5852]'
+                            ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                            : 'text-[#4B5852] dark:text-[#9CB0A6]'
                         }`}
                       >
                         <Users className="w-3.5 h-3.5" />
@@ -1410,26 +1489,26 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   {createMode === 'whatsapp' && !isOriginal ? (
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-bold text-[#17201C]">
+                        <label className="text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
                           الصق رسالة قائمة الختمة من واتساب
                         </label>
                         <button
                           type="button"
                           onClick={() => setWhatsappInput(SAMPLE_WHATSAPP_KHATMA_TEXT)}
-                          className="text-[11px] font-semibold text-[#123D30] underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                          className="text-[11px] font-semibold text-[#123D30] dark:text-[#D9B96E] underline underline-offset-4 cursor-pointer whitespace-nowrap"
                         >
-                          تعبئة مثال الأسبوعية
+                          إدراج تنسيق جاهز
                         </button>
                       </div>
                       <textarea
                         rows={7}
                         value={whatsappInput}
                         onChange={(e) => setWhatsappInput(e.target.value)}
-                        placeholder={`مثال:\n1- أ/ هدير عربي\n2- أ/ يوسف أبو بكر\n3- أ/ محمد كرم ✅`}
-                        className="w-full rounded-xl border border-[#D4CFC2] bg-white p-3 text-xs leading-relaxed text-[#17201C] focus:outline-none focus:border-[#123D30] thin-scroll"
+                        placeholder={`مثال:\n1- مشارك ١\n2- مشارك ٢ ✅\n3- مشارك ٣`}
+                        className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#15201B] p-3 text-xs leading-relaxed text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E] thin-scroll"
                       />
                       <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-[#17201C]">
+                        <label className="block text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
                           اسم مخصص (اختياري)
                         </label>
                         <input
@@ -1437,14 +1516,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           value={newGroupName}
                           onChange={(e) => setNewGroupName(e.target.value)}
                           placeholder="يُستخرج تلقائياً من الرسالة إن تُرك فارغاً"
-                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2 text-xs text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                          className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#15201B] px-3.5 py-2 text-xs text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                         />
                       </div>
                     </div>
                   ) : (
                     <>
                       <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-[#17201C]">
+                        <label className="block text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
                           اسم المجموعة
                         </label>
                         <input
@@ -1452,12 +1531,12 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           value={newGroupName}
                           onChange={(e) => setNewGroupName(e.target.value)}
                           placeholder="مثال: ختمة رمضان المبارك"
-                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                          className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#15201B] px-3.5 py-2.5 text-sm text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                         />
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-[#17201C]">
+                        <label className="block text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
                           نوع الختمة
                         </label>
                         <select
@@ -1465,7 +1544,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           onChange={(e) =>
                             setNewGroupFreq(e.target.value as GroupItem['frequency'])
                           }
-                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                          className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#15201B] px-3.5 py-2.5 text-sm text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                         >
                           <option value="daily">يومية</option>
                           <option value="weekly">أسبوعية</option>
@@ -1475,7 +1554,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="block text-xs font-bold text-[#17201C]">
+                        <label className="block text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
                           خصوصية المجموعة
                         </label>
                         <select
@@ -1483,7 +1562,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           onChange={(e) =>
                             setNewGroupPrivacy(e.target.value as GroupItem['privacy'])
                           }
-                          className="w-full rounded-xl border border-[#D4CFC2] bg-white px-3.5 py-2.5 text-sm text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                          className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#15201B] px-3.5 py-2.5 text-sm text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                         >
                           <option value="private">خاصة برابط دعوة</option>
                           <option value="public">عامة</option>
@@ -1493,14 +1572,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
 
                   {!signedIn && standalone && onGoogleSignIn && (
-                    <div className="bg-[#FAF6EC] border border-[#D9B96E] rounded-xl p-3 flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#123D30]">
+                    <div className="bg-[#FAF6EC] dark:bg-[#1A2620] border border-[#D9B96E] dark:border-[#3B3422] rounded-xl p-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[#123D30] dark:text-[#E5C97B]">
                         سجّل بحساب Google لحفظ مجموعاتك على Firebase
                       </span>
                       <button
                         type="button"
                         onClick={() => onGoogleSignIn().catch(() => {})}
-                        className="px-3 py-1.5 rounded-lg bg-[#123D30] text-white text-xs font-bold shrink-0 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-bold shrink-0 cursor-pointer"
                       >
                         تسجيل الدخول
                       </button>
@@ -1508,14 +1587,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
 
                   {formError && (
-                    <p className="text-xs text-[#DC2626] font-medium bg-[#FEE2E2] rounded-xl px-3 py-2">
+                    <p className="text-xs text-[#DC2626] dark:text-[#FCA5A5] font-medium bg-[#FEE2E2] dark:bg-[#3F1616] rounded-xl px-3 py-2">
                       {formError}
                     </p>
                   )}
 
                   <button
                     type="submit"
-                    className="w-full bg-[#123D30] text-white text-sm font-semibold py-3 rounded-full hover:bg-[#0E3127] transition-colors cursor-pointer"
+                    className="w-full bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-sm font-semibold py-3 rounded-full hover:bg-[#0E3127] dark:hover:bg-[#cca958] transition-colors cursor-pointer"
                   >
                     {createMode === 'whatsapp' && !isOriginal
                       ? 'تحويل الرسالة إلى ختمة تفاعلية'
@@ -1597,7 +1676,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 };
 
                 const handleCopyInviteLink = async () => {
-                  const link = `https://khatma.app/join/${activeGroup.id}`;
+                  const link = `${window.location.origin}/?group=${encodeURIComponent(activeGroup.id)}`;
                   try {
                     await navigator.clipboard.writeText(link);
                   } catch {
@@ -1609,16 +1688,16 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                 return (
                   <div className="p-3.5 space-y-3">
                     {/* Progress & Notification Actions Card */}
-                    <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-3.5 space-y-3">
+                    <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-3.5 space-y-3">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-[11px] text-black/55 truncate">
+                          <p className="text-[11px] text-black/55 dark:text-[#9CB0A6] truncate">
                             {FREQUENCY_LABEL[activeGroup.frequency]} · المؤسس:{' '}
-                            <span className="font-semibold text-[#123D30]">
+                            <span className="font-semibold text-[#123D30] dark:text-[#E5C97B]">
                               {activeGroup.founderName}
                             </span>
                           </p>
-                          <p className="text-sm font-bold text-[#17201C] mt-0.5 tabular-nums">
+                          <p className="text-sm font-bold text-[#17201C] dark:text-[#F1EDE2] mt-0.5 tabular-nums">
                             {doneCount} من 30 جزءاً مكتملاً
                           </p>
                         </div>
@@ -1627,7 +1706,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           <button
                             type="button"
                             onClick={handleCopyInviteLink}
-                            className="p-1.5 rounded-lg border border-[#E5E2D8] bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] cursor-pointer"
+                            className="p-1.5 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-[#F6F5F0] dark:bg-[#0E1512] hover:bg-[#E4EFE8] dark:hover:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] cursor-pointer"
                             title="نسخ رابط دعوة للمجموعة"
                             aria-label="نسخ رابط الدعوة"
                           >
@@ -1636,7 +1715,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopyWhatsAppReport(activeGroup)}
-                            className="p-1.5 rounded-lg border border-[#E5E2D8] bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] cursor-pointer"
+                            className="p-1.5 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] bg-[#F6F5F0] dark:bg-[#0E1512] hover:bg-[#E4EFE8] dark:hover:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] cursor-pointer"
                             title="نسخ التقرير كرسالة واتساب"
                             aria-label="نسخ التقرير"
                           >
@@ -1645,9 +1724,9 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         </div>
                       </div>
 
-                      <div className="h-1.5 w-full bg-[#E8E5DC] rounded-full overflow-hidden">
+                      <div className="h-1.5 w-full bg-[#E8E5DC] dark:bg-[#24352D] rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-[#123D30] transition-all"
+                          className="h-full bg-[#123D30] dark:bg-[#D9B96E] transition-all"
                           style={{ width: `${Math.round((doneCount / 30) * 100)}%` }}
                         />
                       </div>
@@ -1659,7 +1738,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           setNotifTargetMode(pendingAssignments.length > 0 ? 'pending' : 'all');
                           setShowSendNotifSheet(true);
                         }}
-                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] hover:bg-[#0D3025] text-white text-xs font-bold transition-colors cursor-pointer"
+                        className="w-full inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl bg-[#123D30] dark:bg-[#1F4A3B] hover:bg-[#0D3025] dark:hover:bg-[#265B49] text-white text-xs font-bold transition-colors cursor-pointer"
                       >
                         <BellRing className="w-4 h-4 text-[#D9B96E] shrink-0" />
                         <span>
@@ -1671,14 +1750,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
                       {/* Sub-navigation: Parts vs Notification Log + List/Grid switch */}
                       <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <div className="grid grid-cols-2 bg-[#ECE9DF] p-0.5 rounded-lg flex-1">
+                        <div className="grid grid-cols-2 bg-[#ECE9DF] dark:bg-[#0E1512] p-0.5 rounded-lg flex-1">
                           <button
                             type="button"
                             onClick={() => setDetailSection('parts')}
                             className={`py-1 px-2 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
                               detailSection === 'parts'
-                                ? 'bg-white text-[#123D30] shadow-xs'
-                                : 'text-[#4B5852]'
+                                ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                                : 'text-[#4B5852] dark:text-[#9CB0A6]'
                             }`}
                           >
                             الأجزاء (30)
@@ -1688,8 +1767,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                             onClick={() => setDetailSection('alerts')}
                             className={`py-1 px-2 rounded-md text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
                               detailSection === 'alerts'
-                                ? 'bg-white text-[#123D30] shadow-xs'
-                                : 'text-[#4B5852]'
+                                ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                                : 'text-[#4B5852] dark:text-[#9CB0A6]'
                             }`}
                           >
                             سجل الإشعارات ({groupAlerts.length})
@@ -1697,14 +1776,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         </div>
 
                         {detailSection === 'parts' && (
-                          <div className="flex items-center gap-0.5 bg-[#F6F5F0] p-0.5 rounded-lg border border-[#E5E2D8] shrink-0">
+                          <div className="flex items-center gap-0.5 bg-[#F6F5F0] dark:bg-[#0E1512] p-0.5 rounded-lg border border-[#E5E2D8] dark:border-[#24352D] shrink-0">
                             <button
                               type="button"
                               onClick={() => setDetailLayout('list')}
                               className={`p-1 rounded-md cursor-pointer ${
                                 detailLayout === 'list'
-                                  ? 'bg-white text-[#123D30] shadow-xs'
-                                  : 'text-[#5A6660]'
+                                  ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                                  : 'text-[#5A6660] dark:text-[#9CB0A6]'
                               }`}
                               title="عرض قائمة"
                               aria-label="عرض قائمة"
@@ -1716,8 +1795,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                               onClick={() => setDetailLayout('grid')}
                               className={`p-1 rounded-md cursor-pointer ${
                                 detailLayout === 'grid'
-                                  ? 'bg-white text-[#123D30] shadow-xs'
-                                  : 'text-[#5A6660]'
+                                  ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                                  : 'text-[#5A6660] dark:text-[#9CB0A6]'
                               }`}
                               title="عرض شبكة"
                               aria-label="عرض شبكة"
@@ -1732,15 +1811,15 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     {/* Section 1: 30 Juz Parts */}
                     {detailSection === 'parts' ? (
                       detailLayout === 'list' ? (
-                        <div className="bg-white rounded-[18px] border border-[#EAE7DE] divide-y divide-[#F0EDE4] overflow-hidden">
+                        <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] divide-y divide-[#F0EDE4] dark:divide-[#1F2E27] overflow-hidden">
                           {activeGroup.assignments.map((item) => {
-                            const isMine = isCurrentUserAssignee(item.assignee);
+                            const isMine = isCurrentUserAssignee(item);
                             const startPg = getStartPageForJuz(item.juz);
                             return (
                               <div
                                 key={item.juz}
                                 className={`px-3 py-2.5 flex items-center justify-between gap-1.5 ${
-                                  isMine ? 'bg-[#FFFCF4]' : ''
+                                  isMine ? 'bg-[#FFFCF4] dark:bg-[#1A251F]' : ''
                                 }`}
                               >
                                 <button
@@ -1752,25 +1831,25 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                     className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
                                       item.completed
                                         ? 'bg-[#15803D] border-[#15803D] text-white'
-                                        : 'border-[#C9C3B4] bg-white'
+                                        : 'border-[#C9C3B4] dark:border-[#394D43] bg-white dark:bg-[#0E1512]'
                                     }`}
                                   >
                                     {item.completed && <Check className="w-3.5 h-3.5" />}
                                   </span>
-                                  <span className="text-xs font-bold text-[#123D30] tabular-nums w-5 shrink-0">
+                                  <span className="text-xs font-bold text-[#123D30] dark:text-[#D9B96E] tabular-nums w-5 shrink-0">
                                     {item.juz}-
                                   </span>
                                   <span
                                     className={`text-xs truncate ${
                                       item.completed
-                                        ? 'text-[#17201C] font-semibold'
-                                        : 'text-[#4B5852] font-medium'
+                                        ? 'text-[#17201C] dark:text-[#F1EDE2] font-semibold'
+                                        : 'text-[#4B5852] dark:text-[#9CB0A6] font-medium'
                                     }`}
                                   >
-                                    {item.assignee}
+                                    {isMine ? currentUserDisplayName : item.assignee}
                                   </span>
                                   {isMine && (
-                                    <span className="text-[10px] font-bold text-[#9A6B16] shrink-0">
+                                    <span className="text-[10px] font-bold text-[#9A6B16] dark:text-[#E5C97B] shrink-0">
                                       (أنت)
                                     </span>
                                   )}
@@ -1782,10 +1861,12 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => handleToggleJuz(activeGroup.id, item.juz)}
-                                        className="px-2 py-1 rounded-lg bg-[#E4EFE8] hover:bg-[#123D30] hover:text-white text-[#123D30] text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer"
+                                        className="px-2 py-1 rounded-lg bg-[#E4EFE8] dark:bg-[#1E3B2F] hover:bg-[#123D30] dark:hover:bg-[#D9B96E] hover:text-white dark:hover:text-[#0E1512] text-[#123D30] dark:text-[#E5C97B] text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer"
                                         title={`تسجيل تم القراءة للجزء ${item.juz} وإبلاغ المؤسس`}
                                       >
-                                        تم القراءة
+                                        {item.assignee === 'متاح للحجز' && !item.assigneeUid
+                                          ? 'حجز وإتمام'
+                                          : 'تم القراءة'}
                                       </button>
                                       <button
                                         type="button"
@@ -1796,7 +1877,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                             { juz: item.juz, assignee: item.assignee }
                                           )
                                         }
-                                        className="p-1.5 rounded-lg bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] cursor-pointer"
+                                        className="p-1.5 rounded-lg bg-[#FEF3C7] dark:bg-[#3A2E14] hover:bg-[#FDE68A] dark:hover:bg-[#4B3B1A] text-[#92400E] dark:text-[#F4DC96] cursor-pointer"
                                         title={`إرسال إشعار تذكير إلى ${item.assignee}`}
                                         aria-label={`تذكير ${item.assignee}`}
                                       >
@@ -1807,7 +1888,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleOpenJuzInMushaf(item.juz)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F6F5F0] hover:bg-[#E4EFE8] text-[#123D30] text-[10px] font-semibold whitespace-nowrap cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#F6F5F0] dark:bg-[#0E1512] hover:bg-[#E4EFE8] dark:hover:bg-[#1E3B2F] text-[#123D30] dark:text-[#E5C97B] text-[10px] font-semibold whitespace-nowrap cursor-pointer"
                                     title={`قراءة الجزء ${item.juz} من صفحة ${startPg}`}
                                   >
                                     <BookOpen className="w-3 h-3" />
@@ -1821,16 +1902,16 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       ) : (
                         <div className="grid grid-cols-3 gap-2">
                           {activeGroup.assignments.map((item) => {
-                            const isMine = isCurrentUserAssignee(item.assignee);
+                            const isMine = isCurrentUserAssignee(item);
                             return (
                               <div
                                 key={item.juz}
                                 className={`p-2 rounded-xl border text-right transition-colors flex flex-col justify-between gap-1.5 ${
                                   item.completed
-                                    ? 'bg-[#E4EFE8] border-[#123D30]/40 text-[#123D30]'
+                                    ? 'bg-[#E4EFE8] dark:bg-[#1B3328] border-[#123D30]/40 dark:border-[#2E5745] text-[#123D30] dark:text-[#A7E3C5]'
                                     : isMine
-                                    ? 'bg-[#FFFCF4] border-[#D9B96E] text-[#17201C]'
-                                    : 'bg-white border-[#EAE7DE] text-[#4B5852]'
+                                    ? 'bg-[#FFFCF4] dark:bg-[#231F14] border-[#D9B96E] dark:border-[#C9A44C] text-[#17201C] dark:text-[#F4DC96]'
+                                    : 'bg-white dark:bg-[#15201B] border-[#EAE7DE] dark:border-[#24352D] text-[#4B5852] dark:text-[#9CB0A6]'
                                 }`}
                               >
                                 <button
@@ -1842,7 +1923,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                     <span className="text-xs font-bold tabular-nums">
                                       جزء {item.juz}
                                     </span>
-                                    {item.completed && <Check className="w-3.5 h-3.5 text-[#123D30]" />}
+                                    {item.completed && <Check className="w-3.5 h-3.5 text-[#123D30] dark:text-[#6EE7B7]" />}
                                   </div>
                                   <p className="text-[10px] mt-1 truncate">{item.assignee}</p>
                                 </button>
@@ -1850,7 +1931,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => handleOpenJuzInMushaf(item.juz)}
-                                    className="text-[10px] font-semibold text-[#123D30] underline underline-offset-2 cursor-pointer"
+                                    className="text-[10px] font-semibold text-[#123D30] dark:text-[#D9B96E] underline underline-offset-2 cursor-pointer"
                                   >
                                     ص {getStartPageForJuz(item.juz)}
                                   </button>
@@ -1864,7 +1945,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                                           { juz: item.juz, assignee: item.assignee }
                                         )
                                       }
-                                      className="p-1 rounded bg-[#FEF3C7] text-[#92400E] cursor-pointer"
+                                      className="p-1 rounded bg-[#FEF3C7] dark:bg-[#3A2E14] text-[#92400E] dark:text-[#F4DC96] cursor-pointer"
                                       title="تذكير"
                                     >
                                       <Bell className="w-3 h-3" />
@@ -1880,21 +1961,21 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       /* Section 2: Group Notification History */
                       <div className="space-y-2">
                         {groupAlerts.length === 0 ? (
-                          <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-5 text-center text-xs text-black/55">
+                          <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-5 text-center text-xs text-black/55 dark:text-[#9CB0A6]">
                             لم تُرسل إشعارات لهذه المجموعة بعد.
                           </div>
                         ) : (
                           groupAlerts.map((n) => (
                             <div
                               key={n.id}
-                              className="bg-white rounded-[16px] border border-[#EAE7DE] p-3 space-y-1.5"
+                              className="bg-white dark:bg-[#15201B] rounded-[16px] border border-[#EAE7DE] dark:border-[#24352D] p-3 space-y-1.5"
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-bold text-[#123D30]">{n.title}</span>
-                                <span className="text-[10px] text-black/45">{n.timeLabel}</span>
+                                <span className="text-xs font-bold text-[#123D30] dark:text-[#E5C97B]">{n.title}</span>
+                                <span className="text-[10px] text-black/45 dark:text-[#9CB0A6]">{n.timeLabel}</span>
                               </div>
-                              <p className="text-xs text-[#17201C] leading-relaxed">{n.body}</p>
-                              <p className="text-[10px] font-semibold text-[#5A6660]">
+                              <p className="text-xs text-[#17201C] dark:text-[#F1EDE2] leading-relaxed">{n.body}</p>
+                              <p className="text-[10px] font-semibold text-[#5A6660] dark:text-[#9CB0A6]">
                                 المستهدفون: {n.audienceLabel}
                               </p>
                             </div>
@@ -1906,21 +1987,21 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     {/* Bottom Sheet for Sending Group Notification */}
                     {showSendNotifSheet && (
                       <div
-                        className="absolute inset-0 bg-black/45 z-20 flex items-end"
+                        className="absolute inset-0 bg-black/55 z-20 flex items-end"
                         onClick={() => setShowSendNotifSheet(false)}
                       >
                         <div
-                          className="w-full bg-white rounded-t-3xl p-4 space-y-3"
+                          className="w-full bg-white dark:bg-[#15201B] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="flex items-center justify-between">
-                            <h4 className="font-bold text-sm text-[#17201C]">
+                            <h4 className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">
                               إرسال إشعار لأعضاء المجموعة
                             </h4>
                             <button
                               type="button"
                               onClick={() => setShowSendNotifSheet(false)}
-                              className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                              className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
                             >
                               <X className="w-4 h-4" />
                             </button>
@@ -1932,8 +2013,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                               onClick={() => setNotifTargetMode('pending')}
                               className={`py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
                                 notifTargetMode === 'pending'
-                                  ? 'bg-[#E4EFE8] border-[#123D30] text-[#123D30]'
-                                  : 'bg-white border-[#E5E2D8] text-[#4B5852]'
+                                  ? 'bg-[#E4EFE8] dark:bg-[#1E3B2F] border-[#123D30] dark:border-[#D9B96E] text-[#123D30] dark:text-[#E5C97B]'
+                                  : 'bg-white dark:bg-[#0E1512] border-[#E5E2D8] dark:border-[#24352D] text-[#4B5852] dark:text-[#9CB0A6]'
                               }`}
                             >
                               المتبقون فقط ({pendingAssignments.length})
@@ -1943,8 +2024,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                               onClick={() => setNotifTargetMode('all')}
                               className={`py-2 px-2.5 rounded-xl border text-xs font-bold cursor-pointer ${
                                 notifTargetMode === 'all'
-                                  ? 'bg-[#E4EFE8] border-[#123D30] text-[#123D30]'
-                                  : 'bg-white border-[#E5E2D8] text-[#4B5852]'
+                                  ? 'bg-[#E4EFE8] dark:bg-[#1E3B2F] border-[#123D30] dark:border-[#D9B96E] text-[#123D30] dark:text-[#E5C97B]'
+                                  : 'bg-white dark:bg-[#0E1512] border-[#E5E2D8] dark:border-[#24352D] text-[#4B5852] dark:text-[#9CB0A6]'
                               }`}
                             >
                               كل الأعضاء (30)
@@ -1952,7 +2033,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           </div>
 
                           {notifTargetMode === 'pending' && pendingAssignments.length > 0 && (
-                            <p className="text-[11px] text-[#5A6660] bg-[#F8F7F1] rounded-xl px-3 py-2 leading-relaxed">
+                            <p className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6] bg-[#F8F7F1] dark:bg-[#0E1512] rounded-xl px-3 py-2 leading-relaxed">
                               سيصل الإشعار إلى:{' '}
                               {pendingAssignments
                                 .map((a) => `${a.assignee} (ج ${a.juz})`)
@@ -1964,7 +2045,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                             rows={3}
                             value={notifDraftText}
                             onChange={(e) => setNotifDraftText(e.target.value)}
-                            className="w-full rounded-xl border border-[#D4CFC2] bg-white p-2.5 text-xs leading-relaxed text-[#17201C] focus:outline-none focus:border-[#123D30]"
+                            className="w-full rounded-xl border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#0E1512] p-2.5 text-xs leading-relaxed text-[#17201C] dark:text-[#F1EDE2] focus:outline-none focus:border-[#123D30] dark:focus:border-[#D9B96E]"
                           />
 
                           <button
@@ -1972,7 +2053,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                             onClick={() =>
                               handleDispatchNotification(notifTargetMode, notifDraftText)
                             }
-                            className="w-full inline-flex items-center justify-center gap-2 bg-[#123D30] hover:bg-[#0D3025] text-white text-xs font-bold py-3 rounded-full cursor-pointer"
+                            className="w-full inline-flex items-center justify-center gap-2 bg-[#123D30] dark:bg-[#D9B96E] hover:bg-[#0D3025] dark:hover:bg-[#cca958] text-white dark:text-[#0E1512] text-xs font-bold py-3 rounded-full cursor-pointer"
                           >
                             <Send className="w-3.5 h-3.5" />
                             <span>إرسال الإشعار الآن عبر التطبيق</span>
@@ -1989,37 +2070,39 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           {/* TAB 4: PROGRESS */}
           {activeTab === 'progress' && (
             <div className="flex flex-col h-full">
-              <div className="bg-[#123D30] text-white px-4 py-3 shrink-0">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 shrink-0 border-b border-transparent dark:border-[#1E2B25]">
                 <h3 className="font-bold text-base">إنجازاتي</h3>
               </div>
               <div className="p-4 space-y-4">
-                <h4 className="font-bold text-lg text-[#17201C]">رحلتك مع القرآن</h4>
+                <h4 className="font-bold text-lg text-[#17201C] dark:text-[#F1EDE2]">رحلتك مع القرآن</h4>
                 <div className="grid grid-cols-3 gap-2">
-                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
-                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                  <div className="bg-white dark:bg-[#15201B] rounded-[16px] border border-[#EAE7DE] dark:border-[#24352D] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] dark:text-[#D9B96E] tabular-nums">
                       {isOriginal ? 0 : completedKhatmas}
                     </p>
-                    <p className="text-[11px] text-black/65 mt-1">ختمات مكتملة</p>
+                    <p className="text-[11px] text-black/65 dark:text-[#9CB0A6] mt-1">ختمات مكتملة</p>
                   </div>
-                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
-                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                  <div className="bg-white dark:bg-[#15201B] rounded-[16px] border border-[#EAE7DE] dark:border-[#24352D] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] dark:text-[#D9B96E] tabular-nums">
                       {isOriginal ? 0 : completedJuzByUser}
                     </p>
-                    <p className="text-[11px] text-black/65 mt-1">أجزاء مقروءة</p>
+                    <p className="text-[11px] text-black/65 dark:text-[#9CB0A6] mt-1">أجزاء مقروءة</p>
                   </div>
-                  <div className="bg-white rounded-[16px] border border-[#EAE7DE] py-4 px-2 text-center">
-                    <p className="text-2xl font-bold text-[#123D30] tabular-nums">
+                  <div className="bg-white dark:bg-[#15201B] rounded-[16px] border border-[#EAE7DE] dark:border-[#24352D] py-4 px-2 text-center">
+                    <p className="text-2xl font-bold text-[#123D30] dark:text-[#D9B96E] tabular-nums">
                       {isOriginal ? 0 : pagesReadSession}
                     </p>
-                    <p className="text-[11px] text-black/65 mt-1">صفحات مقروءة</p>
+                    <p className="text-[11px] text-black/65 dark:text-[#9CB0A6] mt-1">صفحات مقروءة</p>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-[18px] border border-[#EAE7DE] p-4 text-xs text-black/70 leading-relaxed">
+                <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-4 text-xs text-black/70 dark:text-[#CBD7D1] leading-relaxed">
                   {isOriginal
                     ? 'ستظهر إحصائياتك هنا بعد تسجيل القراءة وإتمام الأجزاء. (في الكود المرفق حالياً: الأرقام ثابتة 0).'
                     : `أتممت ${completedJuzByUser} جزءاً ضمن ختماتك الجماعية وتصفحت ${pagesReadSession} صفحات. جرّب إتمام جزء من تبويب الختمات لمشاهدة التحديث الفوري.`}
                 </div>
+
+                <AdSenseBanner />
               </div>
             </div>
           )}
@@ -2027,12 +2110,12 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           {/* TAB 5: PROFILE */}
           {activeTab === 'profile' && (
             <div className="flex flex-col h-full">
-              <div className="bg-[#123D30] text-white px-4 py-3 shrink-0">
+              <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 shrink-0 border-b border-transparent dark:border-[#1E2B25]">
                 <h3 className="font-bold text-base">حسابي</h3>
               </div>
               <div className="p-4 space-y-4">
                 <div className="flex flex-col items-center py-2">
-                  <div className="w-16 h-16 rounded-full bg-[#E4EFE8] text-[#123D30] flex items-center justify-center overflow-hidden">
+                  <div className="w-16 h-16 rounded-full bg-[#E4EFE8] dark:bg-[#1E3B2F] text-[#123D30] dark:text-[#D9B96E] flex items-center justify-center overflow-hidden">
                     {firebaseUser?.photoURL ? (
                       <img
                         src={firebaseUser.photoURL}
@@ -2044,13 +2127,11 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       <User className="w-8 h-8" />
                     )}
                   </div>
-                  <p className="font-bold text-base mt-2.5 text-[#17201C]">
-                    {!isOriginal && signedIn
-                      ? firebaseUser?.displayName || 'محمد كرم'
-                      : 'زائر ختمة'}
+                  <p className="font-bold text-base mt-2.5 text-[#17201C] dark:text-[#F1EDE2]">
+                    {!isOriginal && signedIn ? currentUserDisplayName : 'زائر ختمة'}
                   </p>
                   {!isOriginal && (
-                    <p className="text-xs text-black/55 mt-0.5">
+                    <p className="text-xs text-black/55 dark:text-[#9CB0A6] mt-0.5">
                       {signedIn
                         ? firebaseUser?.email || 'حساب موثق · Firebase Auth'
                         : 'وضع الزائر (سجّل بحساب Google للمزامنة على Firebase)'}
@@ -2058,7 +2139,53 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   )}
                 </div>
 
-                <div className="bg-white rounded-[18px] border border-[#EAE7DE] divide-y divide-[#EAE7DE]">
+                {/* Appearance / Dark Mode Selector */}
+                <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {isDark ? (
+                        <Moon className="w-4 h-4 text-[#D9B96E]" />
+                      ) : (
+                        <Sun className="w-4 h-4 text-[#123D30]" />
+                      )}
+                      <span className="text-xs font-bold text-[#17201C] dark:text-[#F1EDE2]">
+                        المظهر (الوضع الليلي)
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-[#123D30] dark:text-[#E5C97B]">
+                      {themeMode === 'system'
+                        ? 'تلقائي حسب النظام'
+                        : themeMode === 'dark'
+                        ? 'الوضع الداكن'
+                        : 'الوضع الفاتح'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 bg-[#ECE9DF] dark:bg-[#0E1512] p-1 rounded-xl gap-1">
+                    {(
+                      [
+                        { id: 'system', label: 'تلقائي', Icon: Monitor },
+                        { id: 'dark', label: 'داكن', Icon: Moon },
+                        { id: 'light', label: 'فاتح', Icon: Sun },
+                      ] as { id: ThemeMode; label: string; Icon: React.ElementType }[]
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setThemeMode(id)}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                          themeMode === id
+                            ? 'bg-white dark:bg-[#1F3129] text-[#123D30] dark:text-[#E5C97B] shadow-xs'
+                            : 'text-[#4B5852] dark:text-[#9CB0A6]'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-[#15201B] rounded-[18px] border border-[#EAE7DE] dark:border-[#24352D] divide-y divide-[#EAE7DE] dark:divide-[#24352D]">
                   <button
                     type="button"
                     onClick={async () => {
@@ -2083,21 +2210,21 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       setLocalSignedIn((s) => !s);
                       notify(signedIn ? 'تم تسجيل الخروج' : 'تم تسجيل الدخول بنجاح');
                     }}
-                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] dark:hover:bg-white/[0.03] cursor-pointer"
                   >
                     {signedIn && !isOriginal ? (
-                      <LogOut className="w-4 h-4 text-[#123D30]" />
+                      <LogOut className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
                     ) : (
-                      <LogIn className="w-4 h-4 text-[#123D30]" />
+                      <LogIn className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
                     )}
-                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                    <span className="flex-1 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2]">
                       {isOriginal
                         ? 'البيانات الشخصية'
                         : signedIn
                         ? 'تسجيل الخروج من Firebase'
                         : 'تسجيل الدخول بحساب Google (Firebase)'}
                     </span>
-                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                    <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
 
                   <button
@@ -2115,18 +2242,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                         }).catch(() => {});
                       }
                     }}
-                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] dark:hover:bg-white/[0.03] cursor-pointer"
                   >
-                    <Bell className="w-4 h-4 text-[#123D30]" />
-                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                    <Bell className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2]">
                       التنبيهات
                     </span>
                     {!isOriginal && (
-                      <span className="text-[11px] font-semibold text-[#123D30]">
+                      <span className="text-[11px] font-semibold text-[#123D30] dark:text-[#E5C97B]">
                         {notifEnabled ? 'مفعّلة' : 'متوقفة'}
                       </span>
                     )}
-                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                    <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
 
                   <button
@@ -2138,32 +2265,30 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       }
                       setOfflineReady((o) => !o);
                     }}
-                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] dark:hover:bg-white/[0.03] cursor-pointer"
                   >
-                    <Download className="w-4 h-4 text-[#123D30]" />
-                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                    <Download className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2]">
                       المحتوى دون إنترنت
                     </span>
                     {!isOriginal && (
-                      <span className="text-[11px] font-semibold text-[#123D30]">
+                      <span className="text-[11px] font-semibold text-[#123D30] dark:text-[#E5C97B]">
                         {offlineReady ? 'محمّل' : 'بانتظار الحزمة'}
                       </span>
                     )}
-                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                    <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
 
                   <button
                     type="button"
-                    onClick={() =>
-                      notify('القواعد تحصر القراءة بصاحب الحساب وتفحص عضوية المجموعة.')
-                    }
-                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                    onClick={() => setShowPrivacySheet(true)}
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] dark:hover:bg-white/[0.03] cursor-pointer"
                   >
-                    <Shield className="w-4 h-4 text-[#123D30]" />
-                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
-                      الخصوصية والأمان
+                    <Shield className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2]">
+                      سياسة الخصوصية والأمان
                     </span>
-                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                    <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
 
                   <button
@@ -2171,21 +2296,40 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                     onClick={() =>
                       notify('تطبيق ختمة — جميع الحقوق محفوظة © محمد كرم')
                     }
-                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] cursor-pointer"
+                    className="w-full px-4 py-3 flex items-center gap-3 text-right hover:bg-black/[0.02] dark:hover:bg-white/[0.03] cursor-pointer"
                   >
-                    <Info className="w-4 h-4 text-[#123D30]" />
-                    <span className="flex-1 text-xs font-semibold text-[#17201C]">
+                    <Info className="w-4 h-4 text-[#123D30] dark:text-[#D9B96E]" />
+                    <span className="flex-1 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2]">
                       عن تطبيق ختمة
                     </span>
-                    <ChevronLeft className="w-4 h-4 text-black/40" />
+                    <ChevronLeft className="w-4 h-4 text-black/40 dark:text-[#9CB0A6]" />
                   </button>
                 </div>
 
-                <div className="bg-[#F4EFE0] border border-[#D9B96E]/70 rounded-2xl px-4 py-3 text-center space-y-0.5">
-                  <p className="text-xs font-bold text-[#123D30]">
+                <div className="bg-white dark:bg-[#15201B] border border-[#EAE7DE] dark:border-[#24352D] rounded-2xl p-3.5 flex items-center gap-3.5">
+                  <img
+                    src="/pwa-512x512.png"
+                    alt="أيقونة تطبيق ختمة على الموبايل"
+                    className="w-14 h-14 rounded-2xl object-cover shadow-md shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="text-xs font-bold text-[#123D30] dark:text-[#E5C97B]">
+                      أيقونة التطبيق على شاشة الموبايل
+                    </p>
+                    <p className="text-[11px] text-[#5A6660] dark:text-[#9CB0A6] leading-relaxed">
+                      مصممة بدقة عالية ومتوافقة مع أجهزة أندرويد وآيفون عند تثبيت التطبيق.
+                    </p>
+                  </div>
+                </div>
+
+                <AdSenseBanner />
+
+                <div className="bg-[#F4EFE0] dark:bg-[#1A2620] border border-[#D9B96E]/70 dark:border-[#3B3422] rounded-2xl px-4 py-3 text-center space-y-0.5">
+                  <p className="text-xs font-bold text-[#123D30] dark:text-[#E5C97B]">
                     جميع الحقوق محفوظة © محمد كرم
                   </p>
-                  <p className="text-[11px] text-[#4B5852]">
+                  <p className="text-[11px] text-[#4B5852] dark:text-[#9CB0A6]">
                     تطبيق ختمة | KHATMA · ٢٠٢٦
                   </p>
                 </div>
@@ -2196,66 +2340,74 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
           {/* Notifications Inbox Sheet */}
           {showNotifInbox && (
             <div
-              className="absolute inset-0 bg-black/45 z-20 flex items-end"
+              className="absolute inset-0 bg-black/55 z-20 flex items-end"
               onClick={() => setShowNotifInbox(false)}
             >
               <div
-                className="w-full bg-white rounded-t-3xl p-4 space-y-3"
+                className="w-full bg-white dark:bg-[#15201B] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-[#17201C]">إشعارات المجموعات</h4>
+                  <h4 className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">إشعارات المجموعات</h4>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() =>
                         setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
                       }
-                      className="text-[11px] font-semibold text-[#123D30] cursor-pointer"
+                      className="text-[11px] font-semibold text-[#123D30] dark:text-[#D9B96E] cursor-pointer"
                     >
                       قراءة الكل
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowNotifInbox(false)}
-                      className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                      className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
                 <div className="space-y-2 max-h-60 overflow-y-auto thin-scroll">
-                  {allNotifications.map((n) => (
-                    <button
-                      key={n.id}
-                      type="button"
-                      onClick={() => {
-                        setNotifications((prev) =>
-                          prev.map((x) => (x.id === n.id ? { ...x, read: true } : x))
-                        );
-                        if (firebaseUser && cloudGroups.some((g) => g.id === n.groupId)) {
-                          markNotificationReadInFirestore(n.groupId, n.id).catch(() => {});
-                        }
-                        setShowNotifInbox(false);
-                        setGroupSubView({ type: 'detail', groupId: n.groupId });
-                        onTabChange('groups');
-                      }}
-                      className={`w-full text-right p-3 rounded-xl border transition-colors cursor-pointer ${
-                        n.read
-                          ? 'bg-[#F8F7F1] border-[#EAE7DE]'
-                          : 'bg-[#FFFCF4] border-[#D9B96E]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-[#123D30]">{n.title}</span>
-                        <span className="text-[10px] text-black/45">{n.timeLabel}</span>
-                      </div>
-                      <p className="text-xs text-[#17201C] mt-1 leading-relaxed">{n.body}</p>
-                      <p className="text-[10px] text-[#5A6660] mt-1">
-                        {n.groupName} · {n.audienceLabel}
-                      </p>
-                    </button>
-                  ))}
+                  {allNotifications.length === 0 ? (
+                    <p className="text-xs text-center text-black/55 dark:text-[#9CB0A6] py-5">
+                      {signedIn
+                        ? 'لا توجد إشعارات حالياً.'
+                        : 'سجّل الدخول بحساب Google لاستلام إشعارات مجموعاتك.'}
+                    </p>
+                  ) : (
+                    allNotifications.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          setNotifications((prev) =>
+                            prev.map((x) => (x.id === n.id ? { ...x, read: true } : x))
+                          );
+                          if (firebaseUser && cloudGroups.some((g) => g.id === n.groupId)) {
+                            markNotificationReadInFirestore(n.groupId, n.id).catch(() => {});
+                          }
+                          setShowNotifInbox(false);
+                          setGroupSubView({ type: 'detail', groupId: n.groupId });
+                          onTabChange('groups');
+                        }}
+                        className={`w-full text-right p-3 rounded-xl border transition-colors cursor-pointer ${
+                          n.read
+                            ? 'bg-[#F8F7F1] dark:bg-[#0E1512] border-[#EAE7DE] dark:border-[#24352D]'
+                            : 'bg-[#FFFCF4] dark:bg-[#231F14] border-[#D9B96E] dark:border-[#C9A44C]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#123D30] dark:text-[#E5C97B]">{n.title}</span>
+                          <span className="text-[10px] text-black/45 dark:text-[#9CB0A6]">{n.timeLabel}</span>
+                        </div>
+                        <p className="text-xs text-[#17201C] dark:text-[#F1EDE2] mt-1 leading-relaxed">{n.body}</p>
+                        <p className="text-[10px] text-[#5A6660] dark:text-[#9CB0A6] mt-1">
+                          {n.groupName} · {n.audienceLabel}
+                        </p>
+                      </button>
+                    ))
+                  )}
                 </div>
               </div>
             </div>
@@ -2263,20 +2415,20 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
           {/* Bookmarks Overlay Sheet */}
           {showBookmarksSheet && (
-            <div className="absolute inset-0 bg-black/40 z-20 flex items-end">
-              <div className="w-full bg-white rounded-t-3xl p-4 space-y-3">
+            <div className="absolute inset-0 bg-black/50 z-20 flex items-end">
+              <div className="w-full bg-white dark:bg-[#15201B] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-[#17201C]">علاماتي المحفوظة</h4>
+                  <h4 className="font-bold text-sm text-[#17201C] dark:text-[#F1EDE2]">علاماتي المحفوظة</h4>
                   <button
                     type="button"
                     onClick={() => setShowBookmarksSheet(false)}
-                    className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                    className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
                 {bookmarks.length === 0 ? (
-                  <p className="text-xs text-black/55 py-3 text-center">
+                  <p className="text-xs text-black/55 dark:text-[#9CB0A6] py-3 text-center">
                     لا توجد علامات محفوظة حالياً.
                   </p>
                 ) : (
@@ -2290,10 +2442,10 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                           setShowBookmarksSheet(false);
                           onTabChange('quran');
                         }}
-                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F8F7F1] hover:bg-[#ECE9DF] text-xs font-semibold cursor-pointer"
+                        className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl bg-[#F8F7F1] dark:bg-[#0E1512] hover:bg-[#ECE9DF] dark:hover:bg-[#1E3B2F] text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                       >
                         <span className="tabular-nums">صفحة {pg}</span>
-                        <span className="text-[#123D30]">فتح في المصحف</span>
+                        <span className="text-[#123D30] dark:text-[#D9B96E]">فتح في المصحف</span>
                       </button>
                     ))}
                   </div>
@@ -2302,18 +2454,78 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             </div>
           )}
 
+          {/* Privacy Policy & AdSense Disclosure Sheet */}
+          {showPrivacySheet && (
+            <div
+              className="absolute inset-0 bg-black/55 z-20 flex items-end"
+              onClick={() => setShowPrivacySheet(false)}
+            >
+              <div
+                className="w-full max-h-[88%] bg-white dark:bg-[#15201B] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3 overflow-y-auto thin-scroll"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-[#123D30] dark:text-[#E5C97B]">
+                    سياسة الخصوصية والإعلانات
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivacySheet(false)}
+                    className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-2.5 text-xs text-[#3F4B45] dark:text-[#CBD7D1] leading-relaxed">
+                  <div className="bg-[#F8F7F1] dark:bg-[#0E1512] rounded-xl p-3 border border-[#EAE7DE] dark:border-[#24352D]">
+                    <p className="font-bold text-[#123D30] dark:text-[#E5C97B] mb-1">
+                      ١. بيانات الحساب والمزامنة (Firebase)
+                    </p>
+                    <p>
+                      عند تسجيل الدخول بحساب Google، يتم حفظ علامات التلاوة، التفضيلات، ومجموعات الختمة في قاعدة بيانات Firebase Firestore بشكل خاص لصاحب الحساب وأعضاء المجموعة فقط.
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F8F7F1] dark:bg-[#0E1512] rounded-xl p-3 border border-[#EAE7DE] dark:border-[#24352D]">
+                    <p className="font-bold text-[#123D30] dark:text-[#E5C97B] mb-1">
+                      ٢. ملفات تعريف الارتباط وإعلانات Google AdSense
+                    </p>
+                    <p>
+                      يستخدم التطبيق خدمة Google AdSense لعرض إعلانات غير مزعجة خارج شاشة المصحف الشريف. قد تستخدم Google وشركاؤها ملفات تعريف الارتباط لعرض إعلانات ملائمة لاهتماماتك، ويمكنك تعطيل الإعلانات المخصصة في أي وقت عبر إعدادات إعلانات Google (adssettings.google.com).
+                    </p>
+                  </div>
+
+                  <div className="bg-[#F8F7F1] dark:bg-[#0E1512] rounded-xl p-3 border border-[#EAE7DE] dark:border-[#24352D]">
+                    <p className="font-bold text-[#123D30] dark:text-[#E5C97B] mb-1">
+                      ٣. التخزين المحلي والعمل دون إنترنت
+                    </p>
+                    <p>
+                      يحتفظ المتصفح بإعداد المظهر (الداكن/الفاتح) وذاكرة المصحف والتفسير المؤقتة لتوفير قراءة سريعة دون إنترنت، ولا يتم بيع أي بيانات شخصية لأي طرف ثالث.
+                    </p>
+                  </div>
+
+                  <p className="text-[11px] text-center text-[#5A6660] dark:text-[#9CB0A6] pt-1">
+                    للتواصل والدعم: mohamed.karam.se@gmail.com · جميع الحقوق محفوظة © محمد كرم
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Prayer Times & Adhan Sheet inside Phone */}
           {showPrayerSheet && (
-            <div className="absolute inset-0 bg-black/45 z-20 flex items-end">
-              <div className="w-full max-h-[90%] bg-[#F8F7F1] rounded-t-3xl p-4 space-y-3 overflow-y-auto thin-scroll">
+            <div className="absolute inset-0 bg-black/55 z-20 flex items-end">
+              <div className="w-full max-h-[90%] bg-[#F8F7F1] dark:bg-[#0E1512] border-t border-transparent dark:border-[#24352D] rounded-t-3xl p-4 space-y-3 overflow-y-auto thin-scroll">
                 <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-sm text-[#123D30]">
+                  <h4 className="font-bold text-sm text-[#123D30] dark:text-[#E5C97B]">
                     مواقيت الصلاة والأذان
                   </h4>
                   <button
                     type="button"
                     onClick={() => setShowPrayerSheet(false)}
-                    className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center cursor-pointer"
+                    className="w-8 h-8 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#17201C] dark:text-[#F1EDE2] flex items-center justify-center cursor-pointer"
                     aria-label="إغلاق"
                   >
                     <X className="w-4 h-4" />
@@ -2326,14 +2538,14 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
           {/* Toast Notification inside Phone */}
           {toastMsg && (
-            <div className="absolute bottom-3 inset-x-3 z-30 bg-[#1B2622] text-white text-xs rounded-xl px-3.5 py-2.5 shadow-lg leading-relaxed">
+            <div className="absolute bottom-3 inset-x-3 z-30 bg-[#1B2622] dark:bg-[#23352D] border border-transparent dark:border-[#3B3422] text-white text-xs rounded-xl px-3.5 py-2.5 shadow-lg leading-relaxed">
               {toastMsg}
             </div>
           )}
         </div>
 
         {/* Bottom Navigation Bar (5 Tabs matching HomeShell) */}
-        <nav className="bg-white border-t border-[#E5E2D8] grid grid-cols-5 px-1 py-1.5 shrink-0">
+        <nav className="bg-white dark:bg-[#121B17] border-t border-[#E5E2D8] dark:border-[#24352D] grid grid-cols-5 px-1 py-1.5 shrink-0">
           {(
             [
               { id: 'home', label: 'الرئيسية', Icon: Home },
@@ -2358,14 +2570,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
               >
                 <div
                   className={`px-3 py-1 rounded-full transition-colors ${
-                    active ? 'bg-[#E4EFE8] text-[#123D30]' : 'text-[#5A6660]'
+                    active
+                      ? 'bg-[#E4EFE8] dark:bg-[#1F3A2F] text-[#123D30] dark:text-[#D9B96E]'
+                      : 'text-[#5A6660] dark:text-[#8CA096]'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
                 </div>
                 <span
                   className={`text-[10px] mt-0.5 whitespace-nowrap ${
-                    active ? 'font-bold text-[#123D30]' : 'text-[#5A6660]'
+                    active
+                      ? 'font-bold text-[#123D30] dark:text-[#E5C97B]'
+                      : 'text-[#5A6660] dark:text-[#8CA096]'
                   }`}
                 >
                   {label}
@@ -2392,15 +2608,15 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
       {/* Expanded Mushaf Reader Overlay Modal (Electronic + Tafsir/Shaarawy + PDF) */}
       {isExpandedReader && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setIsExpandedReader(false)}
         >
           <div
-            className="w-full max-w-4xl max-h-[92vh] bg-[#F8F7F1] rounded-2xl border border-[#D9B96E] shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-4xl max-h-[92vh] bg-[#F8F7F1] dark:bg-[#0E1512] rounded-2xl border border-[#D9B96E] dark:border-[#3B3422] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="bg-[#123D30] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="bg-[#123D30] dark:bg-[#0B241C] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0 border-b border-transparent dark:border-[#24352D]">
               <div className="flex items-center gap-3 min-w-0">
                 <BookOpen className="w-5 h-5 text-[#D9B96E] shrink-0" />
                 <div className="min-w-0">
@@ -2430,7 +2646,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   className="bg-white/10 text-white border border-white/20 rounded-lg px-2 py-1.5 text-xs font-semibold focus:outline-none"
                 >
                   {SURAH_INDEX.map((s) => (
-                    <option key={s.number} value={s.number} className="text-[#17201C] bg-white">
+                    <option key={s.number} value={s.number} className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
                       {s.number}. {s.name}
                     </option>
                   ))}
@@ -2480,13 +2696,13 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
             </div>
 
             {/* Large Mushaf / Tafsir Content */}
-            <div className="flex-1 overflow-y-auto p-4 flex justify-center bg-[#F3EFE2]">
+            <div className="flex-1 overflow-y-auto p-4 flex justify-center bg-[#F3EFE2] dark:bg-[#0A100D]">
               {quranViewMode === 'pdf' ? (
-                <div className="w-full max-w-[520px] border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-2 shadow-sm">
+                <div className="w-full max-w-[520px] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-2 shadow-sm">
                   <MushafPdfPage page={quranPage} className="min-h-[540px]" />
                 </div>
               ) : quranViewMode === 'tafsir' ? (
-                <div className="w-full border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-4 shadow-sm">
+                <div className="w-full border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-4 shadow-sm">
                   <TafsirAndShaarawyView
                     surahNumber={surahNumber}
                     activeAyah={activeAyah}
@@ -2495,7 +2711,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   />
                 </div>
               ) : (
-                <div className="w-full max-w-[640px] border border-[#D9B96E] rounded-2xl bg-[#FFFCF4] p-3 shadow-sm">
+                <div className="w-full max-w-[640px] border border-[#D9B96E] dark:border-[#3B3422] rounded-2xl bg-[#FFFCF4] dark:bg-[#111A16] p-3 shadow-sm">
                   <InteractiveMushafReader
                     surahData={surahData}
                     surahLoading={surahLoading}
@@ -2522,18 +2738,18 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
 
             {/* Modal Pagination */}
             {quranViewMode === 'pdf' ? (
-              <div className="bg-white border-t border-[#E5E2D8] px-4 py-2.5 flex items-center justify-between shrink-0">
+              <div className="bg-white dark:bg-[#15201B] border-t border-[#E5E2D8] dark:border-[#24352D] px-4 py-2.5 flex items-center justify-between shrink-0">
                 <button
                   type="button"
                   disabled={quranPage <= 1}
                   onClick={() => jumpToPage(quranPage - 1)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                   <span>السابقة</span>
                 </button>
 
-                <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-[#17201C]">
+                <div className="flex items-center gap-2 text-xs font-semibold tabular-nums text-[#17201C] dark:text-[#F1EDE2]">
                   <span>صفحة</span>
                   <input
                     type="number"
@@ -2545,7 +2761,7 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                       if (!Number.isNaN(v)) jumpToPage(v, false);
                     }}
                     aria-label="انتقال إلى صفحة"
-                    className="w-14 text-center border border-[#D4CFC2] rounded-lg py-1 font-bold text-[#123D30]"
+                    className="w-14 text-center border border-[#D4CFC2] dark:border-[#24352D] bg-white dark:bg-[#0E1512] rounded-lg py-1 font-bold text-[#123D30] dark:text-[#E5C97B]"
                   />
                   <span>من {TOTAL_MUSHAF_PAGES}</span>
                 </div>
@@ -2554,31 +2770,31 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   type="button"
                   disabled={quranPage >= TOTAL_MUSHAF_PAGES}
                   onClick={() => jumpToPage(quranPage + 1)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <span>التالية</span>
                   <ChevronLeft className="w-4 h-4" />
                 </button>
               </div>
             ) : quranViewMode === 'electronic' ? (
-              <div className="bg-white border-t border-[#E5E2D8] px-4 py-2.5 flex items-center justify-between shrink-0">
+              <div className="bg-white dark:bg-[#15201B] border-t border-[#E5E2D8] dark:border-[#24352D] px-4 py-2.5 flex items-center justify-between shrink-0">
                 <button
                   type="button"
                   disabled={surahNumber <= 1}
                   onClick={() => handleSelectSurah(Math.max(1, surahNumber - 1), false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <ChevronRight className="w-4 h-4" />
                   <span>السورة السابقة</span>
                 </button>
-                <span className="text-xs font-semibold tabular-nums text-[#17201C]">
+                <span className="text-xs font-semibold tabular-nums text-[#17201C] dark:text-[#F1EDE2]">
                   سورة {surahNumber} من 114
                 </span>
                 <button
                   type="button"
                   disabled={surahNumber >= 114}
                   onClick={() => handleSelectSurah(Math.min(114, surahNumber + 1), false)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] hover:bg-[#ECE9DF] disabled:opacity-35 text-xs font-semibold text-[#17201C] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#F6F5F0] dark:bg-[#1E2C25] hover:bg-[#ECE9DF] dark:hover:bg-[#273930] disabled:opacity-35 text-xs font-semibold text-[#17201C] dark:text-[#F1EDE2] cursor-pointer"
                 >
                   <span>السورة التالية</span>
                   <ChevronLeft className="w-4 h-4" />

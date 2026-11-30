@@ -125,16 +125,16 @@ export const MushafPdfPage: React.FC<MushafPdfPageProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`relative w-full flex items-center justify-center bg-[#FFFCF4] rounded-xl overflow-hidden ${className}`}
+      className={`relative w-full flex items-center justify-center bg-[#FFFCF4] dark:bg-[#111A16] rounded-xl overflow-hidden ${className}`}
     >
       <canvas
         ref={canvasRef}
-        className="block max-w-full h-auto rounded-lg"
+        className="block max-w-full h-auto rounded-lg dark:invert-[0.91] dark:hue-rotate-180 dark:contrast-95"
         aria-label={`صفحة ${clampedPage} من المصحف الشريف`}
       />
 
       {rendering && !error && (
-        <div className="absolute inset-0 bg-[#FFFCF4]/75 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-[#123D30]">
+        <div className="absolute inset-0 bg-[#FFFCF4]/75 dark:bg-[#111A16]/80 backdrop-blur-[1px] flex flex-col items-center justify-center gap-2 text-[#123D30] dark:text-[#D9B96E]">
           <Loader2 className="w-5 h-5 animate-spin" />
           <span className="text-[11px] font-semibold tabular-nums">
             جاري عرض صفحة {clampedPage}...
@@ -143,15 +143,15 @@ export const MushafPdfPage: React.FC<MushafPdfPageProps> = ({
       )}
 
       {error && (
-        <div className="absolute inset-0 bg-[#FFFCF4] p-4 flex flex-col items-center justify-center text-center gap-2.5">
-          <p className="text-xs font-semibold text-[#B91C1C]">{error}</p>
+        <div className="absolute inset-0 bg-[#FFFCF4] dark:bg-[#111A16] p-4 flex flex-col items-center justify-center text-center gap-2.5">
+          <p className="text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">{error}</p>
           <button
             type="button"
             onClick={() => {
               cachedPdfPromise = null;
               setRetrySeed((s) => s + 1);
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123D30] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>إعادة المحاولة</span>
@@ -159,7 +159,7 @@ export const MushafPdfPage: React.FC<MushafPdfPageProps> = ({
           <a
             href={MUSHAF_PDF_URL}
             download="quran-karim.pdf"
-            className="text-[11px] font-semibold text-[#123D30] underline underline-offset-4"
+            className="text-[11px] font-semibold text-[#123D30] dark:text-[#D9B96E] underline underline-offset-4"
           >
             تنزيل ملف المصحف PDF
           </a>

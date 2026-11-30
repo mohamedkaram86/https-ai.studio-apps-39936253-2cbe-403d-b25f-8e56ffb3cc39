@@ -157,7 +157,7 @@ export async function ensureUserDocs(user: User): Promise<void> {
         lastAyah: 1,
         lastPage: 1,
         pagesRead: 0,
-        bookmarks: [1],
+        bookmarks: [],
         notificationsEnabled: true,
         updatedAt: serverTimestamp(),
       });
@@ -337,12 +337,15 @@ export async function createGroupInFirestore(params: {
   name: string;
   frequency: 'daily' | 'weekly' | 'monthly' | 'custom';
   privacy: 'private' | 'public';
-  assignments: { juz: number; assignee: string; completed: boolean }[];
+  assignments: { juz: number; assignee: string; assigneeUid?: string; completed: boolean }[];
 }): Promise<string> {
   const { user, name, frequency, privacy, assignments } = params;
   const groupId = `grp_${Date.now()}`;
-  const founderName = clampStr(user.displayName || 'محمد كرم', 80, 'مؤسس المجموعة');
-  const uniqueNames = Array.from(new Set(assignments.map((a) => clampStr(a.assignee, 80, 'قارئ')))).slice(0, 30);
+  const defaultDisplay = user.displayName || user.email?.split('@')[0] || 'مؤسس المجموعة';
+  const founderName = clampStr(defaultDisplay, 80, 'مؤسس المجموعة');
+  const uniqueNames = Array.from(
+    new Set(assignments.map((a) => clampStr(a.assignee, 80, 'متاح للحجز')))
+  ).slice(0, 30);
   if (uniqueNames.length === 0) uniqueNames.push(founderName);
 
   const path = `groups/${groupId}`;
@@ -379,8 +382,8 @@ export async function createGroupInFirestore(params: {
         founderId: user.uid,
         groupPrivacy: privacy,
         juz: part.juz,
-        assignee: clampStr(part.assignee, 80, founderName),
-        assigneeUid: '',
+        assignee: clampStr(part.assignee, 80, 'متاح للحجز'),
+        assigneeUid: part.assigneeUid || '',
         completed: Boolean(part.completed),
         updatedByUid: user.uid,
         updatedAt: serverTimestamp(),
@@ -391,6 +394,52 @@ export async function createGroupInFirestore(params: {
     return groupId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function joinPublicGroupInFirestore(
+  groupId: string,
+  user: User
+): Promise<boolean> {
+  const path = `groups/${groupId}`;
+  try {
+    const groupRef = doc(db, 'groups', groupId);
+    const snap = await getDoc(groupRef);
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    const memberIds: string[] = Array.isArray(data.memberIds) ? data.memberIds : [];
+    if (data.founderId === user.uid || memberIds.includes(user.uid)) {
+      return true;
+    }
+    if (data.privacy !== 'public') {
+      return false;
+    }
+    const displayName = clampStr(
+      user.displayName || user.email?.split('@')[0] || 'مشارك',
+      80,
+      'مشارك'
+    );
+    const memberNames: string[] = Array.isArray(data.memberNames) ? data.memberNames : [];
+    const nextMemberIds = Array.from(new Set([...memberIds, user.uid])).slice(0, 30);
+    const nextMemberNames = Array.from(new Set([...memberNames, displayName])).slice(0, 30);
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'groups', groupId, 'members', user.uid), {
+      userId: user.uid,
+      founderId: String(data.founderId || ''),
+      displayName,
+      role: 'member',
+      joinedAt: serverTimestamp(),
+    });
+    batch.update(groupRef, {
+      memberIds: nextMemberIds,
+      memberNames: nextMemberNames,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -409,7 +458,17 @@ export async function toggleJuzInFirestore(params: {
   try {
     const batch = writeBatch(db);
     const assignRef = doc(db, 'groups', group.id, 'assignments', assignId);
+    const userDisplay = clampStr(
+      user.displayName || user.email?.split('@')[0] || 'مشارك',
+      80,
+      'مشارك'
+    );
+    const isFounder = group.founderId === user.uid;
     batch.update(assignRef, {
+      ...(isFounder && (assigneeName === 'متاح للحجز' || assigneeName === 'بانتظار الإسناد')
+        ? { assignee: userDisplay }
+        : {}),
+      assigneeUid: user.uid,
       completed: nextCompleted,
       updatedByUid: user.uid,
       updatedAt: serverTimestamp(),

@@ -115,7 +115,7 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
       )}
 
       {/* Top Location & Next Prayer Hero Card */}
-      <div className="bg-[#123D30] text-white rounded-2xl p-4 space-y-3">
+      <div className="bg-[#123D30] dark:bg-[#0B241C] text-white rounded-2xl p-4 space-y-3 border border-transparent dark:border-[#24352D]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 text-xs text-[#D9B96E] font-bold">
@@ -169,12 +169,12 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
             className="flex-1 min-w-[180px] bg-white/10 text-white border border-white/20 rounded-xl px-3 py-1.5 text-xs font-semibold focus:outline-none"
           >
             {CITY_PRESETS.map((c) => (
-              <option key={c.id} value={c.id} className="text-[#17201C] bg-white">
+              <option key={c.id} value={c.id} className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
                 {c.label}
               </option>
             ))}
             {selectedPresetId === 'custom' && (
-              <option value="custom" className="text-[#17201C] bg-white">
+              <option value="custom" className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
                 {prayerData?.locationLabel || 'مدينة مخصصة'}
               </option>
             )}
@@ -210,14 +210,14 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
               value={customCity}
               onChange={(e) => setCustomCity(e.target.value)}
               placeholder="اسم المدينة (مثال: Mansoura)"
-              className="flex-1 min-w-[130px] bg-white text-[#17201C] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
+              className="flex-1 min-w-[130px] bg-white dark:bg-[#15201B] text-[#17201C] dark:text-[#F1EDE2] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
             />
             <input
               type="text"
               value={customCountry}
               onChange={(e) => setCustomCountry(e.target.value)}
               placeholder="الدولة (مثال: Egypt)"
-              className="flex-1 min-w-[110px] bg-white text-[#17201C] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
+              className="flex-1 min-w-[110px] bg-white dark:bg-[#15201B] text-[#17201C] dark:text-[#F1EDE2] rounded-lg px-2.5 py-1.5 text-xs focus:outline-none"
             />
             <button
               type="submit"
@@ -253,7 +253,7 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
                 className="bg-white/15 text-white border border-white/20 rounded-lg px-2.5 py-1.5 text-xs font-semibold focus:outline-none max-w-[200px]"
               >
                 {MUEZZIN_OPTIONS.map((m) => (
-                  <option key={m.id} value={m.id} className="text-[#17201C] bg-white">
+                  <option key={m.id} value={m.id} className="text-[#17201C] dark:text-[#F1EDE2] bg-white dark:bg-[#15201B]">
                     {m.name}
                   </option>
                 ))}
@@ -284,17 +284,17 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
 
       {/* Prayer Times Grid / List */}
       {loading ? (
-        <div className="bg-[#FFFCF4] border border-[#EAE2CB] rounded-2xl p-8 flex flex-col items-center justify-center gap-2 text-[#123D30]">
+        <div className="bg-[#FFFCF4] dark:bg-[#15201B] border border-[#EAE2CB] dark:border-[#24352D] rounded-2xl p-8 flex flex-col items-center justify-center gap-2 text-[#123D30] dark:text-[#D9B96E]">
           <Loader2 className="w-5 h-5 animate-spin" />
           <span className="text-xs font-semibold">جاري تحميل مواقيت الصلاة...</span>
         </div>
       ) : error ? (
-        <div className="bg-[#FFFCF4] border border-[#EAE2CB] rounded-2xl p-6 text-center space-y-2">
-          <p className="text-xs font-semibold text-[#B91C1C]">{error}</p>
+        <div className="bg-[#FFFCF4] dark:bg-[#15201B] border border-[#EAE2CB] dark:border-[#24352D] rounded-2xl p-6 text-center space-y-2">
+          <p className="text-xs font-semibold text-[#B91C1C] dark:text-[#FCA5A5]">{error}</p>
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123D30] text-white text-xs font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512] text-xs font-semibold cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>إعادة المحاولة</span>
@@ -320,14 +320,14 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
                     key={key}
                     className={`rounded-xl p-3 border transition-colors flex flex-col justify-between gap-2 ${
                       isNext
-                        ? 'bg-[#F4E7C1] border-[#D9B96E] text-[#123D30]'
-                        : 'bg-[#FFFCF4] border-[#E5E2D8] text-[#17201C]'
+                        ? 'bg-[#F4E7C1] dark:bg-[#2A2414] border-[#D9B96E] dark:border-[#C9A44C] text-[#123D30] dark:text-[#F4DC96]'
+                        : 'bg-[#FFFCF4] dark:bg-[#15201B] border-[#E5E2D8] dark:border-[#24352D] text-[#17201C] dark:text-[#F1EDE2]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="text-xs font-bold flex items-center gap-1">
                         {key === 'Sunrise' && (
-                          <Sunrise className="w-3.5 h-3.5 text-[#9A6B16]" />
+                          <Sunrise className="w-3.5 h-3.5 text-[#9A6B16] dark:text-[#D9B96E]" />
                         )}
                         {PRAYER_LABELS[key]}
                       </span>
@@ -345,8 +345,8 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
                           aria-label={`تنبيه أذان ${PRAYER_LABELS[key]}`}
                           className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer ${
                             alertOn
-                              ? 'bg-[#123D30] text-white'
-                              : 'bg-black/5 text-[#5A6660]'
+                              ? 'bg-[#123D30] dark:bg-[#D9B96E] text-white dark:text-[#0E1512]'
+                              : 'bg-black/5 dark:bg-white/10 text-[#5A6660] dark:text-[#9CB0A6]'
                           }`}
                         >
                           {alertOn ? (
@@ -356,7 +356,7 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
                           )}
                         </button>
                       ) : (
-                        <span className="text-[10px] text-[#5A6660]">إشراق</span>
+                        <span className="text-[10px] text-[#5A6660] dark:text-[#9CB0A6]">إشراق</span>
                       )}
                     </div>
 
@@ -365,7 +365,7 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
                         {formatTime12Arabic(prayerData.timings[key])}
                       </span>
                       {isNext && (
-                        <span className="text-[10px] font-bold text-[#123D30]">
+                        <span className="text-[10px] font-bold text-[#123D30] dark:text-[#D9B96E]">
                           القادمة
                         </span>
                       )}
@@ -375,7 +375,7 @@ export const PrayerAdhanPanel: React.FC<PrayerAdhanPanelProps> = ({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[#5A6660]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[#5A6660] dark:text-[#9CB0A6]">
               <span>المؤذن المختار: {activeMuezzin.name}</span>
               <span>طريقة الحساب: {prayerData.methodName}</span>
             </div>
