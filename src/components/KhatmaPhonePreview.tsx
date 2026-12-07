@@ -39,6 +39,7 @@ import { ThemeMode, useTheme } from '../hooks/useTheme';
 import { PWAInstallButton } from './PWAInstallButton';
 import { InteractiveMushafReader } from './InteractiveMushafReader';
 import { HijriConverterSheet, HijriDateBannerCard } from './HijriCalendarWidget';
+import { DailyAdhkarSection } from './DailyAdhkarSection';
 import {
   AdSenseBanner,
   ensureAdSenseScriptLoaded,
@@ -1212,6 +1213,8 @@ export const KhatmaPhonePreview: React.FC<KhatmaPhonePreviewProps> = ({
                   </div>
                 )}
               </div>
+
+              {!isOriginal && <DailyAdhkarSection />}
             </div>
           )}
 

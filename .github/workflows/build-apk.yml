@@ -37,8 +37,11 @@ jobs:
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.elakkad.aistudioapp",
-            "appName": "AIStudioApp",
-            "webDir": "dist"
+            "appName": "ختمة",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https"
+            }
           }
           EOF
           if [ ! -d "android" ]; then
